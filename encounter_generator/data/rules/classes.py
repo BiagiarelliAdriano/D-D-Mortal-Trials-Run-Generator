@@ -1203,7 +1203,7 @@ DRUID = {
                 "id": "druid_wild_resurgence",
                 "name": "Wild Resurgence",
                 "summary": "Convert spell slots to Wild Shape uses, or once per Long Rest, convert a Wild Shape use into a Level 1 spell slot.",
-                "description": "Your connection to the primal forces allows you to shift energy between your magical forms. You can convert spell slots into uses of Wild Shape, or once per day, use a Wild Shape charge to regain a 1st-level spell slot.",
+                "description": "Once on each of your turns, if you have no uses of Wild Shape left, you can give yourself one use by expending a spell slot (no action required). In addition, you can expend one use of Wild Shape (no action required) to give yourself a level 1 spell slot, but you can't do so again until you finish a Long Rest.",
                 "details": {
                     "Action": "Passive",
                     "slot_to_wild_shape": "Expend spell slot to gain 1 use (if none left, 1/turn)",

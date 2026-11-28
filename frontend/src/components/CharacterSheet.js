@@ -1081,11 +1081,11 @@ const RichFeature = ({
 };
 
 const HP_LAYOUT_CONSTRAINTS = {
-    lg: { minW: 6, maxW: 8, minH: 4, maxH: 6 },
-    md: { minW: 6, maxW: 8, minH: 4, maxH: 6 },
-    sm: { minW: 5, maxW: 6, minH: 4, maxH: 6 },
-    xs: { minW: 4, maxW: 4, minH: 4, maxH: 6 },
-    xxs: { minW: 2, maxW: 2, minH: 4, maxH: 6 },
+    lg: { minW: 5, maxW: 6, minH: 3, maxH: 4 },
+    md: { minW: 5, maxW: 6, minH: 3, maxH: 4 },
+    sm: { minW: 4, maxW: 5, minH: 3, maxH: 4 },
+    xs: { minW: 4, maxW: 4, minH: 3, maxH: 4 },
+    xxs: { minW: 2, maxW: 2, minH: 3, maxH: 4 },
 };
 
 const LAYOUT_CONSTRAINTS = {
@@ -1131,7 +1131,7 @@ const DEFAULT_LAYOUTS = {
     ],
     sm: [
         { i: "header", x: 0, y: 0, w: 6, h: 6, ...LAYOUT_CONSTRAINTS.header },
-        { i: "hp", x: 0, y: 6, w: 6, h: 4, ...HP_LAYOUT_CONSTRAINTS.sm },
+        { i: "hp", x: 0, y: 6, w: 5, h: 4, ...HP_LAYOUT_CONSTRAINTS.sm },
         { i: "abilities", x: 0, y: 10, w: 6, h: 8, ...LAYOUT_CONSTRAINTS.abilities },
         { i: "saves", x: 0, y: 17, w: 6, h: 8, ...LAYOUT_CONSTRAINTS.saves },
         { i: "skills", x: 0, y: 25, w: 6, h: 12, ...LAYOUT_CONSTRAINTS.skills },
@@ -2585,7 +2585,6 @@ function CharacterSheet() {
     const [baseMaxHp, setBaseMaxHp] = useState(0);
     const [effectiveMaxHp, setEffectiveMaxHp] = useState(0);
     const hpInputRef = useRef(null);
-    const lastCurrentHpRef = useRef({ characterId: null, value: null });
     const deathSaveSaveQueueRef = useRef(Promise.resolve());
 
     useEffect(() => {
@@ -3051,16 +3050,7 @@ function CharacterSheet() {
 
     useEffect(() => {
         if (!characterLoaded || !character?.id) return;
-
-        const previousHp = lastCurrentHpRef.current;
-        if (previousHp.characterId !== character.id) {
-            lastCurrentHpRef.current = { characterId: character.id, value: currentHp };
-            return;
-        }
-
-        const previousValue = previousHp.value;
-        lastCurrentHpRef.current.value = currentHp;
-        if (previousValue <= 0 && currentHp > 0 && (deathSaves.successes || deathSaves.failures)) {
+        if (currentHp !== 0 && (deathSaves.successes || deathSaves.failures)) {
             const resetDeathSaves = { successes: 0, failures: 0 };
             setDeathSaves(resetDeathSaves);
             saveDeathSaves({ death_saves: resetDeathSaves });
@@ -3436,7 +3426,7 @@ function CharacterSheet() {
         val = Math.min(val, Math.floor(effectiveMaxHp));
         val = Math.max(0, val);
         const updates = { hp_current: val };
-        if (currentHp <= 0 && val > 0) {
+        if (val !== 0 && (deathSaves.successes || deathSaves.failures)) {
             const resetDeathSaves = { successes: 0, failures: 0 };
             setDeathSaves(resetDeathSaves);
             updates.death_saves = resetDeathSaves;
@@ -4314,6 +4304,24 @@ function CharacterSheet() {
         return baseAC + dexBonus + shieldBonus + acModifier;
     }, [character, inventoryItems, armorRules, availableFeatures]);
 
+    const initiativeBonus = useMemo(() => {
+        if (!character) return 0;
+
+        const abilities = character.data?.abilities || {};
+        const hasAlert = availableFeatures.some(feature =>
+            /^(?:(?:origin )?feat:\s*)?alert$/i.test(feature.name || "")
+        );
+        const hasDreadAmbusher = availableFeatures.some(
+            feature => feature.id === "gloom_stalker_dread_ambusher"
+        );
+
+        return (
+            calculateModifier(abilities.dexterity ?? 10) +
+            (hasAlert ? currentProficiencyBonus : 0) +
+            (hasDreadAmbusher ? calculateModifier(abilities.wisdom ?? 10) : 0)
+        );
+    }, [character, availableFeatures, currentProficiencyBonus]);
+
 
     // --- Dynamic Defenses Logic ---
     const defenses = useMemo(() => {
@@ -4831,6 +4839,9 @@ function CharacterSheet() {
                                     {cls.class_name} {cls.level}
                                 </span>
                             ))}
+                            <span className="detail-pill proficiency-bonus-pill">
+                                Proficiency Bonus <strong>+{currentProficiencyBonus}</strong>
+                            </span>
                             <span className="detail-pill species-pill">
                                 {character.data.species}
                                 {character.data.species_variant ? ` (${character.data.species_variant})` : ""} |
@@ -4902,75 +4913,86 @@ function CharacterSheet() {
                     {!isLayoutLocked && <div className="widget-handle">⠿</div>}
                     <div className="hp-content">
                         <h3>Hit Points</h3>
-                        <div className={`hp-main ${!viewOnly ? "has-hp-hint" : ""}`}>
+                        <div className={`hp-main ${!viewOnly ? "has-hp-hint" : ""} ${currentHp <= 0 ? "has-death-saves" : ""}`}>
                             {currentHp <= 0 && (
                                 <div className="death-save-tracker">
-                                    <div className="death-save-row">
-                                        <label
-                                            htmlFor="death-save-successes"
-                                            data-tooltip="Successful Death Saving Throw"
+                                    {deathSaves.failures >= 3 || deathSaves.successes >= 3 ? (
+                                        <div
+                                            className={`death-save-outcome ${deathSaves.failures >= 3 ? "dead" : "stable"}`}
+                                            role="status"
                                         >
-                                            S.D.S.T.
-                                        </label>
-                                        <div className="death-save-controls">
-                                            <input
-                                                id="death-save-successes"
-                                                type="number"
-                                                value={deathSaves.successes}
-                                                readOnly
-                                                aria-label="Successful Death Saving Throws"
+                                            <i
+                                                className={`fa-solid ${deathSaves.failures >= 3 ? "fa-skull" : "fa-shield-heart"}`}
+                                                aria-hidden="true"
                                             />
-                                            <button
-                                                type="button"
-                                                className="death-save-button success"
-                                                data-tooltip={
-                                                    viewOnly
-                                                        ? "Only the character owner can record this save"
-                                                        : deathSaves.successes >= 3
-                                                            ? "Maximum of 3 successes recorded"
-                                                            : "Record a successful death save"
-                                                }
-                                                aria-label="Record a successful death saving throw"
-                                                disabled={viewOnly || deathSaves.successes >= 3}
-                                                onClick={() => updateDeathSave("successes")}
-                                            >
-                                                ✓
-                                            </button>
+                                            <span>{deathSaves.failures >= 3 ? "Dead" : "Stable"}</span>
                                         </div>
-                                    </div>
-                                    <div className="death-save-row">
-                                        <label
-                                            htmlFor="death-save-failures"
-                                            data-tooltip="Failed Death Saving Throw"
-                                        >
-                                            F.D.S.T.
-                                        </label>
-                                        <div className="death-save-controls">
-                                            <input
-                                                id="death-save-failures"
-                                                type="number"
-                                                value={deathSaves.failures}
-                                                readOnly
-                                                aria-label="Failed Death Saving Throws"
-                                            />
-                                            <button
-                                                type="button"
-                                                className="death-save-button failure"
-                                                data-tooltip={
-                                                    viewOnly
-                                                        ? "Only the character owner can record this save"
-                                                        : deathSaves.failures >= 3
-                                                            ? "Maximum of 3 failures recorded"
-                                                            : "Record a failed death save"
-                                                }
-                                                aria-label="Record a failed death saving throw"
-                                                disabled={viewOnly || deathSaves.failures >= 3}
-                                                onClick={() => updateDeathSave("failures")}
-                                            >
-                                                ✕
-                                            </button>
-                                        </div>
-                                    </div>
+                                    ) : (
+                                        <>
+                                            <div className="death-save-row">
+                                                <span
+                                                    className="death-save-label"
+                                                    data-tooltip="Successful Death Saving Throw"
+                                                >
+                                                    S.D.S.T.
+                                                </span>
+                                                <div className="death-save-controls">
+                                                    <span
+                                                        id="death-save-successes"
+                                                        className="death-save-count"
+                                                        aria-label={`Successful Death Saving Throws: ${deathSaves.successes}`}
+                                                    >
+                                                        {deathSaves.successes}
+                                                    </span>
+                                                    <button
+                                                        type="button"
+                                                        className="death-save-button success"
+                                                        data-tooltip={
+                                                            viewOnly
+                                                                ? "Only the character owner can record this save"
+                                                                : "Record a successful death save"
+                                                        }
+                                                        aria-label="Record a successful death saving throw"
+                                                        disabled={viewOnly}
+                                                        onClick={() => updateDeathSave("successes")}
+                                                    >
+                                                        ✓
+                                                    </button>
+                                                </div>
+                                            </div>
+                                            <div className="death-save-row">
+                                                <span
+                                                    className="death-save-label"
+                                                    data-tooltip="Failed Death Saving Throw"
+                                                >
+                                                    F.D.S.T.
+                                                </span>
+                                                <div className="death-save-controls">
+                                                    <span
+                                                        id="death-save-failures"
+                                                        className="death-save-count"
+                                                        aria-label={`Failed Death Saving Throws: ${deathSaves.failures}`}
+                                                    >
+                                                        {deathSaves.failures}
+                                                    </span>
+                                                    <button
+                                                        type="button"
+                                                        className="death-save-button failure"
+                                                        data-tooltip={
+                                                            viewOnly
+                                                                ? "Only the character owner can record this save"
+                                                                : "Record a failed death save"
+                                                        }
+                                                        aria-label="Record a failed death saving throw"
+                                                        disabled={viewOnly}
+                                                        onClick={() => updateDeathSave("failures")}
+                                                    >
+                                                        ✕
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        </>
+                                    )}
                                 </div>
                             )}
                             {viewOnly ? (
@@ -5033,6 +5055,16 @@ function CharacterSheet() {
                                 >
                                     <span className="ac-value">{ac}</span>
                                     <span className="ac-label">AC</span>
+                                </div>
+                                <div
+                                    className="initiative-display"
+                                    title="Initiative modifier"
+                                    aria-label={`Initiative modifier: ${initiativeBonus >= 0 ? "+" : ""}${initiativeBonus}`}
+                                >
+                                    <span className="initiative-value">
+                                        {initiativeBonus >= 0 ? "+" : ""}{initiativeBonus}
+                                    </span>
+                                    <span className="initiative-label">INIT</span>
                                 </div>
                             </div>
                         </div>
