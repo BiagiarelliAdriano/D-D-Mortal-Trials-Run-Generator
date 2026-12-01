@@ -35,17 +35,21 @@ export function getDeviceFingerprint() {
  * question challenge. Returns true when:
  *   - No trusted device fingerprint is stored (new device / cleared browser data)
  *   - The stored fingerprint doesn't match this browser (different device)
- *   - The `needs_reauth` flag was set because the JWT expired naturally
+ *   - A profile-specific flag was set because its authentication session expired
  *
  * Explicit logout does NOT set `needs_reauth`, so same-device re-login
  * after a manual logout will NOT trigger the challenge.
  *
  * @returns {boolean}
  */
-export function needsSecurityChallenge() {
+export function needsSecurityChallenge(username) {
     const storedFingerprint = localStorage.getItem('device_fingerprint');
     const currentFingerprint = getDeviceFingerprint();
-    const tokenExpiredFlag = localStorage.getItem('needs_reauth') === 'true';
+    const tokenExpiredFlag = localStorage.getItem('needs_reauth') === 'true'
+        || (
+            username
+            && localStorage.getItem(`needs_reauth:${encodeURIComponent(username)}`) === 'true'
+        );
 
     // New or different device
     if (!storedFingerprint || storedFingerprint !== currentFingerprint) {

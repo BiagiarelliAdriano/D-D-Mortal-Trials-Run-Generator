@@ -8,6 +8,8 @@ const Register = () => {
     const [username, setUsername] = useState('');
     const [password, setPassword] = useState('');
     const [confirmPassword, setConfirmPassword] = useState('');
+    const [passwordVisible, setPasswordVisible] = useState(false);
+    const [confirmPasswordVisible, setConfirmPasswordVisible] = useState(false);
     const [securityAnswer, setSecurityAnswer] = useState('');
     const [error, setError] = useState('');
     const [loading, setLoading] = useState(false);
@@ -51,7 +53,7 @@ const Register = () => {
 
             if (response.ok) {
                 // Auto-login upon successful registration
-                login(data.token, data.user);
+                login(data.token, data.user, data.refresh_token);
                 navigate('/');
             } else {
                 setError(data.error || 'Registration failed');
@@ -94,24 +96,46 @@ const Register = () => {
 
                         <div className="form-group">
                             <label>Secret Password</label>
-                            <input
-                                type="password"
-                                value={password}
-                                onChange={(e) => setPassword(e.target.value)}
-                                required
-                                placeholder="Create password..."
-                            />
+                            <div className="password-input-wrapper">
+                                <input
+                                    type={passwordVisible ? 'text' : 'password'}
+                                    value={password}
+                                    onChange={(e) => setPassword(e.target.value)}
+                                    required
+                                    placeholder="Create password..."
+                                />
+                                <button
+                                    type="button"
+                                    className="password-visibility-toggle"
+                                    onClick={() => setPasswordVisible((visible) => !visible)}
+                                    aria-label={passwordVisible ? 'Hide password' : 'Show password'}
+                                    aria-pressed={passwordVisible}
+                                >
+                                    <i className={`fa-solid ${passwordVisible ? 'fa-eye-slash' : 'fa-eye'}`} aria-hidden="true"></i>
+                                </button>
+                            </div>
                         </div>
 
                         <div className="form-group">
                             <label>Confirm Password</label>
-                            <input
-                                type="password"
-                                value={confirmPassword}
-                                onChange={(e) => setConfirmPassword(e.target.value)}
-                                required
-                                placeholder="Repeat password..."
-                            />
+                            <div className="password-input-wrapper">
+                                <input
+                                    type={confirmPasswordVisible ? 'text' : 'password'}
+                                    value={confirmPassword}
+                                    onChange={(e) => setConfirmPassword(e.target.value)}
+                                    required
+                                    placeholder="Repeat password..."
+                                />
+                                <button
+                                    type="button"
+                                    className="password-visibility-toggle"
+                                    onClick={() => setConfirmPasswordVisible((visible) => !visible)}
+                                    aria-label={confirmPasswordVisible ? 'Hide password' : 'Show password'}
+                                    aria-pressed={confirmPasswordVisible}
+                                >
+                                    <i className={`fa-solid ${confirmPasswordVisible ? 'fa-eye-slash' : 'fa-eye'}`} aria-hidden="true"></i>
+                                </button>
+                            </div>
                         </div>
                     </div>
 

@@ -9,6 +9,7 @@ const Login = () => {
     const [step, setStep] = useState(1); // 1 = credentials, 2 = security challenge
     const [username, setUsername] = useState('');
     const [password, setPassword] = useState('');
+    const [passwordVisible, setPasswordVisible] = useState(false);
     const [securityQuestion, setSecurityQuestion] = useState('');
     const [securityAnswer, setSecurityAnswer] = useState('');
     const [error, setError] = useState('');
@@ -36,7 +37,7 @@ const Login = () => {
             const data = await response.json();
 
             if (response.ok) {
-                login(data.token, data.user);
+                login(data.token, data.user, data.refresh_token);
                 navigate('/');
             } else {
                 setError(data.error || 'Login failed');
@@ -54,7 +55,7 @@ const Login = () => {
         e.preventDefault();
         setError('');
 
-        if (needsSecurityChallenge()) {
+        if (needsSecurityChallenge(username.trim())) {
             // New device or expired session — fetch the security question before
             // verifying credentials so the user sees the correct question text.
             setLoading(true);
@@ -69,6 +70,7 @@ const Login = () => {
                 }
                 const data = await res.json();
                 setSecurityQuestion(data.security_question);
+                setPasswordVisible(false);
                 setStep(2);
             } catch (err) {
                 setError('Could not connect to the server.');
@@ -131,13 +133,24 @@ const Login = () => {
 
                         <div className="form-group">
                             <label>Secret Password</label>
-                            <input
-                                type="password"
-                                value={password}
-                                onChange={(e) => setPassword(e.target.value)}
-                                required
-                                placeholder="Enter password..."
-                            />
+                            <div className="password-input-wrapper">
+                                <input
+                                    type={passwordVisible ? 'text' : 'password'}
+                                    value={password}
+                                    onChange={(e) => setPassword(e.target.value)}
+                                    required
+                                    placeholder="Enter password..."
+                                />
+                                <button
+                                    type="button"
+                                    className="password-visibility-toggle"
+                                    onClick={() => setPasswordVisible((visible) => !visible)}
+                                    aria-label={passwordVisible ? 'Hide password' : 'Show password'}
+                                    aria-pressed={passwordVisible}
+                                >
+                                    <i className={`fa-solid ${passwordVisible ? 'fa-eye-slash' : 'fa-eye'}`} aria-hidden="true"></i>
+                                </button>
+                            </div>
                         </div>
 
                         <button type="submit" className="auth-btn" disabled={loading}>

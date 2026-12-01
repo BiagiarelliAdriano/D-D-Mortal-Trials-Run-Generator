@@ -68,13 +68,35 @@ BARBARIAN = {
                 "name": "Rage",
                 "summary": "Enter a state of primal fury, granting bonuses to damage, resistances, and Strength-based rolls.",
                 "description": "You can imbue yourself with a primal power called Rage, a force that grants you extraordinary might and resilience. You can enter it as a Bonus Action if you aren't wearing Heavy armor. You can enter your Rage the number of times shown for your Barbarian level in the Rages count of this feature. You regain one expended use when you finish a Short Rest, and you regain all expended uses when you finish a Long Rest. While active, your Rage follows the rules below. \n *Damage Resistances.* You have Resistance to Bludgeoning, Piercing, and Slashing damage. \n *Rage Damage.* When you make an attack using Strength, with either a weapon or an Unarmed Strike, and deal damage to the target, you gain a bonus to the damage that increases as you gain levels as a Barbarian, as shown in the Rage Damage field of this feature. \n *Strength Advantage.* You have Advantage on Strength checks and Strength saving throws. \n *No Concentration or Spells.* You can't maintain Concentration, and you can't cast spells. \n *Duration.* The Rage lasts until the end of your next turn, and it ends early if you don Heavy armor or have the Incapacitated condition. If your Rage is still active on your next turn, you can extend the Rage for another Round by doing one of the following: \n - Make an attack roll against an enemy. \n - Force an enemy to make a saving throw. \n - Take a Bonus Action to extend your Rage. \n Each time the Rage is extended, it lasts until the end of your next turn. You can maintain a Rage for up to 10 minutes.",
-                "behaviors": [
-                    "activatable",
-                    "uses",
-                    "advantage",
-                    "damage_bonus",
-                    "resistance"
-                ],
+                "automation": {
+                    "activation": {
+                        "mode": "toggle",
+                        "action": "Bonus Action",
+                        "usesDetail": "uses"
+                    },
+                    "effects": [
+                        {
+                            "type": "advantage",
+                            "activeOnly": True,
+                            "rollTypes": ["ability_check", "saving_throw"],
+                            "abilities": ["strength"]
+                        },
+                        {
+                            "type": "damage_bonus",
+                            "activeOnly": True,
+                            "valueDetail": "Rage Damage",
+                            "condition": {
+                                "attackAbility": "strength",
+                                "attackType": ["weapon", "unarmed"]
+                            }
+                        },
+                        {
+                            "type": "resistance",
+                            "activeOnly": True,
+                            "damageTypesDetail": "Resistances"
+                        }
+                    ]
+                },
                 "details": {
                     "Action": "Bonus Action",
                     "uses": {
@@ -99,6 +121,17 @@ BARBARIAN = {
                 "name": "Unarmored Defense",
                 "summary": "Your AC equals 10 + Dex mod + Con mod while not wearing armor.",
                 "description": "While you are not wearing any armor, your Armor Class equals 10 + your Dexterity modifier + your Constitution modifier. You can use a Shield and still gain this benefit.",
+                "automation": {
+                    "effects": [
+                        {
+                            "type": "armor_class",
+                            "base": 10,
+                            "abilityModifiers": ["dexterity", "constitution"],
+                            "requiresUnarmored": True,
+                            "ignoreEquippedItemNamesContaining": ["shield"]
+                        }
+                    ]
+                },
                 "details": {
                     "Action": "Passive",
                     "Calculation": "10 + DEX + CON",
@@ -110,6 +143,13 @@ BARBARIAN = {
                 "name": "Weapon Mastery",
                 "summary": "Gain mastery of two melee weapons; increases at higher levels. On a Long Rest, you may swap one mastered weapon for another.",
                 "description": "Your training with weapons allows you to push them beyond their normal limits. You gain mastery of two melee weapons of your choice. When you hit a creature with a weapon you have mastered, you can use the weapon's mastery property if you meet the requirements. At higher levels, the number of weapons you can master increases. \n When you finish a Long Rest, you may replace one of your mastered weapons with a different melee weapon.",
+                "automation": {
+                    "restChoiceChange": {
+                        "restType": "long",
+                        "count": 1,
+                        "description": "You may change one mastery choice when taking a Long Rest."
+                    }
+                },
                 "details": {
                     "Action": "Passive",
                     "weapons_mastered": {
@@ -131,6 +171,16 @@ BARBARIAN = {
                 "name": "Danger Sense",
                 "summary": "Advantage on Dexterity saves while not Incapacitated.",
                 "description": "You gain an uncanny sense of when things nearby aren't as they should be, giving you an edge when you dodge away from danger. You have Advantage on Dexterity saving throws against effects that you can see, such as traps and spells. This benefit is suspended if you are Incapacitated.",
+                "automation": {
+                    "effects": [
+                        {
+                            "type": "advantage",
+                            "rollTypes": ["saving_throw"],
+                            "abilities": ["dexterity"],
+                            "note": "This advantage applies only while you aren't Blinded or Incapacitated."
+                        }
+                    ]
+                },
                 "details": {
                     "Action": "Passive",
                 }

@@ -301,24 +301,8 @@
 .profile-content-scroll {
     flex: 1;
     overflow-y: auto;
-    padding-right: 10px;
-    margin-right: -10px;
-}
-
-/* Custom Scrollbar */
-.profile-content-scroll::-webkit-scrollbar {
-    width: 6px;
-}
-.profile-content-scroll::-webkit-scrollbar-track {
-    background: rgba(255, 255, 255, 0.05);
-    border-radius: 3px;
-}
-.profile-content-scroll::-webkit-scrollbar-thumb {
-    background: var(--border);
-    border-radius: 3px;
-}
-.profile-content-scroll::-webkit-scrollbar-thumb:hover {
-    background: var(--accent-dim);
+    padding-right: 14px;
+    margin-right: -14px;
 }
 
 .profile-char-grid {

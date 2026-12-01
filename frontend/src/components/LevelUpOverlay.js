@@ -3,6 +3,10 @@ import { useNotification } from "../context/NotificationContext";
 import '../styles/CharacterSheet.css'; // Assuming styles are added here
 import { ValueRenderer } from "./CharacterSheet";
 import { checkFeatPrerequisites } from "../utils/featPrerequisites";
+import {
+    resolveFeatureChoiceLimit,
+    resolveFeatureRestChoiceChange
+} from "./FeatureAutomation";
 
 /**
  * Computes the scaling value for a given dictionary at a specific level
@@ -381,6 +385,12 @@ const LuFeatureCard = ({ feature, isExpanded, onToggle, currentLevel, upgrades, 
             currentChoice = featureChoices?.[feature.id];
         }
     }
+    const restChoiceChange = resolveFeatureRestChoiceChange(feature, "long");
+    const currentChoices = Array.isArray(currentChoice)
+        ? currentChoice
+        : (currentChoice ? [currentChoice] : []);
+    const hasAdditionalChoiceSlot = !restChoiceChange ||
+        currentChoices.length < resolveFeatureChoiceLimit(feature, currentLevel);
 
     return (
         <div className={`feature-card ${isExpanded ? "expanded" : "collapsed"} lu-animated-card`}>
@@ -405,15 +415,19 @@ const LuFeatureCard = ({ feature, isExpanded, onToggle, currentLevel, upgrades, 
                     {upgrades && <span className="lu-upgrade-badge">UPGRADED</span>}
                 </div>
                 <div className="feature-title-right">
-                    {hasChoices && (
+                    {hasChoices && hasAdditionalChoiceSlot && (
                         <button
                             className="feature-choice-btn"
                             onClick={(e) => {
                                 e.stopPropagation();
-                                onUpdateChoice(feature, options);
+                                onUpdateChoice(feature, options, {
+                                    appendOnlyChoices: Boolean(restChoiceChange)
+                                });
                             }}
                         >
-                            {currentChoice ? "Change Choice" : "Choose"}
+                            {restChoiceChange
+                                ? "Add Mastery"
+                                : (currentChoice ? "Change Choice" : "Choose")}
                         </button>
                     )}
                 </div>

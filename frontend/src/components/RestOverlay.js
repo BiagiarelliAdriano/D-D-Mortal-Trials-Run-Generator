@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { useNotification } from "../context/NotificationContext";
 import "../styles/CharacterSheet.css";
+import { resolveFeatureRestChoiceChange } from "./FeatureAutomation";
 
 const resolveScaledUses = (scalingData, level) => {
     if (!scalingData) return null;
@@ -367,12 +368,22 @@ const RestOverlay = ({
                                         {restFeatures.long.triggering.length > 0 && (
                                             <div className="recharge-group">
                                                 <h5>Triggering:</h5>
-                                                {restFeatures.long.triggering.map(f => (
-                                                    <div key={f.id} className="recharge-item trigger">
-                                                        <span>{f.name}</span>
-                                                        <i className="fa-solid fa-bolt-lightning"></i>
-                                                    </div>
-                                                ))}
+                                                {restFeatures.long.triggering.map(f => {
+                                                    const choiceChange = resolveFeatureRestChoiceChange(f, "long");
+                                                    return (
+                                                        <div key={f.id} className="recharge-item trigger">
+                                                            <span className="recharge-feature-name">
+                                                                {f.name}
+                                                                {choiceChange?.description && (
+                                                                    <small className="recharge-feature-description">
+                                                                        {choiceChange.description}
+                                                                    </small>
+                                                                )}
+                                                            </span>
+                                                            <i className="fa-solid fa-bolt-lightning"></i>
+                                                        </div>
+                                                    );
+                                                })}
                                             </div>
                                         )}
                                     </div>

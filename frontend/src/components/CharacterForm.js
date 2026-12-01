@@ -531,6 +531,45 @@ function CharacterForm() {
         );
     }
 
+    const abilityNames = [
+        ["strength", "Strength"],
+        ["dexterity", "Dexterity"],
+        ["constitution", "Constitution"],
+        ["intelligence", "Intelligence"],
+        ["wisdom", "Wisdom"],
+        ["charisma", "Charisma"]
+    ];
+    const summaryBackground = backgrounds.find(bg => bg.name === formData.background);
+    const summarySpecies = selectedSpeciesDetails ||
+        speciesData.find(species => species.name === formData.species);
+    const backgroundAbilityBonuses = {};
+
+    if (bgChoices.mode === "2_1") {
+        if (bgChoices.plus2) {
+            backgroundAbilityBonuses[bgChoices.plus2.toLowerCase()] = 2;
+        }
+        if (bgChoices.plus1) {
+            backgroundAbilityBonuses[bgChoices.plus1.toLowerCase()] = 1;
+        }
+    } else {
+        [bgChoices.plus1_a, bgChoices.plus1_b, bgChoices.plus1_c]
+            .filter(Boolean)
+            .forEach(ability => {
+                backgroundAbilityBonuses[ability.toLowerCase()] = 1;
+            });
+    }
+
+    const summarySkills = [...new Set([
+        ...classSkills,
+        ...(summaryBackground?.skills || [])
+    ])];
+    const selectedClassEquipment = classEquipChoice
+        ? classDetails?.starting_equipment?.[classEquipChoice]
+        : null;
+    const speciesFeatureNames = summarySpecies?.features?.map(feature =>
+        resolveSpeciesFeature(feature, summarySpecies, formData.species_variant).name
+    ) || [];
+
     const handleSubmit = async () => {
         const url = isEditMode
             ? `${API_BASE_URL}/api/characters/${id}`
@@ -1519,15 +1558,128 @@ function CharacterForm() {
     };
 
     return (
-        <div className={`character-form-container ${isAutoRandomizing ? 'auto-randomizing' : ''}`}>
-            <button
-                className={`global-randomize-btn ${isAutoRandomizing ? 'active' : ''}`}
-                onClick={() => setIsAutoRandomizing(!isAutoRandomizing)}
-            >
-                {isAutoRandomizing ? "Stop Randomization 🛑" : "Randomize Character 🎲"}
-            </button>
-            <h1>{isEditMode ? "Edit Character" : "Create Character"}</h1>
-            {renderStep()}
+        <div className="character-creation-layout">
+            <aside className="creation-summary" aria-label="Character creation summary">
+                <div className="creation-summary-scroll">
+                    <div className="creation-summary-header">
+                        <span className="creation-summary-kicker">Your choices</span>
+                        <h2>Character Preview</h2>
+                    </div>
+
+                    <section className="creation-summary-section">
+                        <h3>Class</h3>
+                        <p className="creation-summary-primary">
+                            {formData.class_name || "Choose a class"}
+                        </p>
+                        <span className="creation-summary-label">Skill Proficiencies</span>
+                        {summarySkills.length > 0 ? (
+                            <div className="creation-summary-tags">
+                                {summarySkills.map(skill => (
+                                    <span key={skill} className="creation-summary-tag">{skill}</span>
+                                ))}
+                            </div>
+                        ) : (
+                            <p className="creation-summary-empty">Your chosen skills will appear here.</p>
+                        )}
+                    </section>
+
+                    <section className="creation-summary-section">
+                        <h3>Class Equipment</h3>
+                        {selectedClassEquipment ? (
+                            <>
+                                <p className="creation-summary-primary">
+                                    Package {classEquipChoice.split("_").pop().toUpperCase()}
+                                </p>
+                                {selectedClassEquipment.items?.length > 0 && (
+                                    <ul className="creation-summary-list">
+                                        {selectedClassEquipment.items.map((item, index) => (
+                                            <li key={`${item}-${index}`}>
+                                                {typeof item === "string" ? item : item.name}
+                                            </li>
+                                        ))}
+                                    </ul>
+                                )}
+                                {selectedClassEquipment.gold > 0 && (
+                                    <p className="creation-summary-detail">
+                                        {selectedClassEquipment.gold} GP
+                                    </p>
+                                )}
+                            </>
+                        ) : (
+                            <p className="creation-summary-empty">Choose a class equipment package.</p>
+                        )}
+                    </section>
+
+                    <section className="creation-summary-section">
+                        <h3>Ability Scores</h3>
+                        <div className="creation-summary-abilities">
+                            {abilityNames.map(([key, name]) => {
+                                const baseScore = assignedStats[key];
+                                const bonus = backgroundAbilityBonuses[key] || 0;
+                                const total = baseScore === null ? null : baseScore + bonus;
+
+                                return (
+                                    <div key={key} className="creation-summary-ability">
+                                        <span>{name}</span>
+                                        <strong>{total ?? "—"}</strong>
+                                        {bonus > 0 && <small>+{bonus}</small>}
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </section>
+
+                    <section className="creation-summary-section">
+                        <h3>Species</h3>
+                        <p className="creation-summary-primary">
+                            {formData.species || "Choose a species"}
+                            {formData.species_variant ? ` · ${formData.species_variant}` : ""}
+                        </p>
+                        {speciesFeatureNames.length > 0 && (
+                            <>
+                                <span className="creation-summary-label">Species Features</span>
+                                <div className="creation-summary-tags">
+                                    {speciesFeatureNames.map(featureName => (
+                                        <span key={featureName} className="creation-summary-tag">{featureName}</span>
+                                    ))}
+                                </div>
+                            </>
+                        )}
+                    </section>
+
+                    <section className="creation-summary-section">
+                        <h3>Background</h3>
+                        <p className="creation-summary-primary">
+                            {summaryBackground?.name || "Choose a background"}
+                        </p>
+                        {Object.keys(backgroundAbilityBonuses).length > 0 && (
+                            <p className="creation-summary-detail">
+                                Ability bonuses: {abilityNames
+                                    .filter(([key]) => backgroundAbilityBonuses[key])
+                                    .map(([key, name]) => `+${backgroundAbilityBonuses[key]} ${name}`)
+                                    .join(", ")}
+                            </p>
+                        )}
+                        {summaryBackground?.feat && (
+                            <p className="creation-summary-detail">
+                                <span className="creation-summary-label">Background Feat</span>
+                                {summaryBackground.feat}
+                            </p>
+                        )}
+                    </section>
+                </div>
+            </aside>
+
+            <div className={`character-form-container ${isAutoRandomizing ? 'auto-randomizing' : ''}`}>
+                <button
+                    className={`global-randomize-btn ${isAutoRandomizing ? 'active' : ''}`}
+                    onClick={() => setIsAutoRandomizing(!isAutoRandomizing)}
+                >
+                    {isAutoRandomizing ? "Stop Randomization 🛑" : "Randomize Character 🎲"}
+                </button>
+                <h1>{isEditMode ? "Edit Character" : "Create Character"}</h1>
+                {renderStep()}
+            </div>
         </div>
     );
 }

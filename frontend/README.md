@@ -2,6 +2,26 @@
 
 This project was bootstrapped with [Create React App](https://github.com/facebook/create-react-app).
 
+## Feature automation
+
+Feature-specific automation is configured beside each feature in
+`encounter_generator/data/rules/classes.py` using its `automation` object.
+The shared resolvers live in `src/components/FeatureAutomation.js`.
+
+An automation object can define a toggle activation with an optional `usesDetail`
+reference, plus effects such as `advantage`, `damage_bonus`, `resistance`, and
+`armor_class`.
+Effects can be gated by `activeOnly`; damage bonuses can reference a scaling
+table with `valueDetail` and declare their attack requirements in `condition`.
+Advantage effects may include a `note` shown with the granting feature's name in
+the saving-throw tooltip.
+Armor class effects can declare a base value, ability modifiers, and equipped
+item-name fragments to ignore when checking armor requirements.
+Features that permit a limited choice change after a rest can declare
+`automation.restChoiceChange` with its rest type, count, and display description.
+Add feature variations to the feature's `automation.effects` list. When a new
+effect type is needed, add its shared resolver to `FeatureAutomation.js`.
+
 ## Available Scripts
 
 In the project directory, you can run:

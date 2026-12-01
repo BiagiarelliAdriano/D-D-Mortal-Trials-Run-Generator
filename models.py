@@ -89,6 +89,7 @@ DEFAULT_CHARACTER_DATA = {
     "background": "",
     
     "hp_current": 0,
+    "temp_hp": 0,
     "hp_max_base": 0,
     "hp_max_original": 0,
     "hp_modifier": 0,

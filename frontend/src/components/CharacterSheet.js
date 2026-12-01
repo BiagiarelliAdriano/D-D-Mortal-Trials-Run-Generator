@@ -17,6 +17,19 @@ import API_BASE_URL from "../config";
 import { resolveSpeciesFeature } from "../utils/species";
 import { buildSpellAvailabilityQuery } from "../utils/spellAvailability";
 import { checkFeatPrerequisites } from "../utils/featPrerequisites";
+import {
+    featureGrantsAdvantage,
+    resolveFeatureAdvantageSources,
+    consumeFeatureRestChoiceChange,
+    grantFeatureRestChoiceChanges,
+    resolveFeatureActivation,
+    resolveFeatureArmorClass,
+    resolveFeatureDamageBonuses,
+    resolveFeatureDefenses,
+    resolveFeatureChoiceLimit,
+    resolveFeatureRestChoiceChange,
+    resolveScalingValue
+} from "./FeatureAutomation";
 
 const ResponsiveGridLayout = WidthProvider(Responsive);
 
@@ -98,6 +111,12 @@ const evaluateArithmeticExpression = (expression) => {
     }
     return result;
 };
+
+const normalizeTemporaryHp = (value) => (
+    Number.isFinite(value)
+        ? Math.min(999, Math.max(0, Math.floor(value)))
+        : 0
+);
 
 const normalizeDeathSaveCount = (value) => {
     const count = Number(value);
@@ -182,77 +201,6 @@ const getInventorySpellItemDetails = (item, armorRules = {}) => {
 };
 
 // --- Helper Utilities ---
-
-/**
- * Resolves a scaling value (like Rage Damage or Uses) based on character level.
- * Handles range strings like "1-8", "9-15", or "16-20".
- */
-const resolveScalingValue = (scalingData, level) => {
-    if (typeof scalingData !== 'object' || scalingData === null) return scalingData;
-
-    let bestValue = null;
-    let highestLevelFound = -1;
-
-    for (const [range, value] of Object.entries(scalingData)) {
-        // Handle "1-8" range strings
-        const parts = range.split('-');
-        if (parts.length === 2) {
-            const min = parseInt(parts[0]);
-            const max = parseInt(parts[1]);
-            if (level >= min && level <= max) return value;
-        }
-
-        // Handle "17+" style
-        else if (range.endsWith('+')) {
-            const min = parseInt(range);
-            if (level >= min) {
-                // For milestone style, we want the highest min that is <= level
-                if (min > highestLevelFound) {
-                    highestLevelFound = min;
-                    bestValue = value;
-                }
-            }
-        }
-
-        // Handle single level milestones or specific levels
-        else {
-            const milestone = parseInt(range);
-            if (!isNaN(milestone) && level >= milestone) {
-                if (milestone > highestLevelFound) {
-                    highestLevelFound = milestone;
-                    bestValue = value;
-                }
-            }
-        }
-    }
-
-    return bestValue;
-};
-
-const getChoiceLimitForFeature = (feature, level) => {
-    if (!feature || !feature.details) return 1;
-    const details = feature.details;
-
-    // 1. Explicit choice limit
-    if (details.choice?.choose) return details.choice.choose;
-
-    // 2. Weapon Mastery Scaling (generic or class-specific)
-    const wmScaling = details.weapons_mastered?.scaling || details.Scaling;
-    if (wmScaling) {
-        const val = resolveScalingValue(wmScaling, level);
-        if (typeof val === 'number') return val;
-        if (typeof val === 'string') {
-            const match = val.match(/(\d+)/);
-            if (match) return parseInt(match[1]);
-        }
-    }
-
-    // 3. Simple numeric limits
-    if (typeof details.masteries === 'number') return details.masteries;
-    if (typeof details.number_to_choose === 'number') return details.number_to_choose;
-
-    return 1;
-};
 
 /**
  * Renders comparison details for Ability Score Improvements and warnings for unmet prerequisites.
@@ -390,23 +338,25 @@ const calculateAttack = (name, abilities, profBonus, features = [], level = 1, w
         }
     }
 
-    // Check for Rage
-    const activeFeatureIds = features.activeIds || [];
-    const rageActive = activeFeatureIds.includes("barbarian_rage");
     let notes = data.properties.join(", ");
 
     if (data.mastery && data.mastery.length > 0) {
         notes += (notes ? ", " : "") + `Mastery: ${data.mastery[0]}`;
     }
 
-    if (rageActive && usedStrForDamage) {
-        let rageBonus = 2;
-
-        if (level >= 16) rageBonus = 4;
-        else if (level >= 9) rageBonus = 3;
-        damageMod += rageBonus;
-        notes += (notes ? ", " : "") + `(+${rageBonus} Rage Damage)`;
-    }
+    const damageBonuses = resolveFeatureDamageBonuses(
+        features,
+        features.activeIds || [],
+        {
+            attackAbility: usedStrForDamage ? "strength" : "dexterity",
+            attackType: name === "Unarmed Strike" ? "unarmed" : "weapon"
+        },
+        level
+    );
+    damageMod += damageBonuses.reduce((total, bonus) => total + bonus.amount, 0);
+    damageBonuses.forEach(({ amount, label }) => {
+        notes += (notes ? ", " : "") + `(+${amount} ${label})`;
+    });
 
     return {
         name,
@@ -799,7 +749,7 @@ const CombatWidget = ({ character, inventory, features, profBonus, weaponRules, 
 const RichFeature = ({
     feature, isExpanded, onToggle, level, isActive, onActivate, currentUses,
     characterData, classRules, allClassRules, ruleOptions, featureChoices, onUpdateChoice, availableSpells,
-    availableSpellsByClass,
+    availableSpellsByClass, featureChoiceChangeTokens, onAcceptRestChoiceChange, onDismissRestChoiceChange,
     viewOnly, isAuthorized, featureNotes, setFeatureNotes
 }) => {
     const [isSurgeTableOpen, setIsSurgeTableOpen] = useState(false);
@@ -807,10 +757,10 @@ const RichFeature = ({
     const visibleDetails = surgeTable
         ? Object.fromEntries(Object.entries(feature.details).filter(([key]) => key !== "surge_table"))
         : feature.details;
-    const maxUsesData = feature.details?.uses;
-    const maxUses = maxUsesData ? resolveScalingValue(maxUsesData, level) : null;
+    const activation = resolveFeatureActivation(feature, level);
+    const maxUses = activation.maxUses;
     const hasUses = maxUses !== null;
-    const isActivatable = feature.id === "barbarian_rage";
+    const isActivatable = activation.mode === "toggle";
 
     const rawChoice = featureChoices?.[feature.id];
     const currentChoices = Array.isArray(rawChoice) ? rawChoice : (rawChoice ? [rawChoice] : []);
@@ -827,8 +777,19 @@ const RichFeature = ({
         ? options
         : Object.values(options).flat();
     const hasOptions = flatOptions.length > 0;
-    const choiceLimit = getChoiceLimitForFeature(feature, level);
+    const choiceLimit = resolveFeatureChoiceLimit(feature, level);
     const hasChoices = hasOptions && choiceLimit > 0 && feature.type !== 'subclass_feature';
+    const restChoiceChange = resolveFeatureRestChoiceChange(feature, "long");
+    const restChoiceChangeAvailable = Boolean(
+        restChoiceChange &&
+        hasChoices &&
+        (featureChoiceChangeTokens?.[feature.id] || 0) > 0 &&
+        currentChoices.length > 0 &&
+        isAuthorized
+    );
+    const canChooseOptions = restChoiceChange
+        ? hasChoices && currentChoices.length < choiceLimit && (!viewOnly || isAuthorized)
+        : (!viewOnly && hasChoices);
 
     // Resolve the chosen options details
     const chosenOptionsDetails = currentChoices.map(choice => {
@@ -844,7 +805,7 @@ const RichFeature = ({
     );
 
     return (
-        <div className={`feature-card ${isExpanded ? "expanded" : "collapsed"} source-${feature.source || 'unknown'} ${isActive ? 'is-active' : ''}`}>
+        <div className={`feature-card ${isExpanded ? "expanded" : "collapsed"} source-${feature.source || 'unknown'} ${isActive ? 'is-active' : ''} ${restChoiceChangeAvailable ? 'feature-choice-change-available' : ''}`}>
             <div className="feature-title" onClick={() => onToggle(feature.id)}>
                 <div className="feature-title-left">
                     <span className="feature-name">{feature.name}</span>
@@ -858,13 +819,14 @@ const RichFeature = ({
                     {isActive && <span className="active-tag">ACTIVE</span>}
                 </div>
                 <div className="feature-title-right">
-                    {/* Allow Weapon Mastery choices even in View Mode for owners (Long Rest rule) */}
-                    {((!viewOnly || (feature.id.includes('weapon_mastery') && isAuthorized)) && hasChoices) && (
+                    {canChooseOptions && (
                         <button
                             className={`feature-choice-btn ${feature.type === 'subclass_choice' && currentChoices.length > 0 ? 'locked' : ''}`}
                             onClick={(e) => {
                                 e.stopPropagation();
-                                onUpdateChoice(feature, options);
+                                onUpdateChoice(feature, options, {
+                                    appendOnlyChoices: Boolean(restChoiceChange && currentChoices.length > 0)
+                                });
                             }}
                         >
                             {feature.type === 'subclass_choice' && currentChoices.length > 0
@@ -882,6 +844,32 @@ const RichFeature = ({
                     </span>
                 </div>
             </div>
+            {restChoiceChangeAvailable && (
+                <div className="feature-choice-change-prompt">
+                    <p>{restChoiceChange.description}</p>
+                    <div className="feature-choice-change-actions">
+                        <button
+                            type="button"
+                            onClick={event => {
+                                event.stopPropagation();
+                                onAcceptRestChoiceChange(feature, options);
+                            }}
+                        >
+                            Change one mastery
+                        </button>
+                        <button
+                            type="button"
+                            className="dismiss"
+                            onClick={event => {
+                                event.stopPropagation();
+                                onDismissRestChoiceChange(feature.id);
+                            }}
+                        >
+                            Keep current choices
+                        </button>
+                    </div>
+                </div>
+            )}
             {isExpanded && (
                 <div className="feature-body">
                     {!viewOnly && isActivatable && (
@@ -1081,11 +1069,11 @@ const RichFeature = ({
 };
 
 const HP_LAYOUT_CONSTRAINTS = {
-    lg: { minW: 5, maxW: 6, minH: 3, maxH: 4 },
-    md: { minW: 5, maxW: 6, minH: 3, maxH: 4 },
-    sm: { minW: 4, maxW: 5, minH: 3, maxH: 4 },
-    xs: { minW: 4, maxW: 4, minH: 3, maxH: 4 },
-    xxs: { minW: 2, maxW: 2, minH: 3, maxH: 4 },
+    lg: { minW: 5, maxW: 6, minH: 4, maxH: 4 },
+    md: { minW: 5, maxW: 6, minH: 4, maxH: 4 },
+    sm: { minW: 4, maxW: 5, minH: 4, maxH: 4 },
+    xs: { minW: 4, maxW: 4, minH: 4, maxH: 4 },
+    xxs: { minW: 2, maxW: 2, minH: 4, maxH: 4 },
 };
 
 const LAYOUT_CONSTRAINTS = {
@@ -1327,31 +1315,58 @@ const FeatureChoiceOverlay = ({
     character,
     classRules,
     allClassRules,
-    ruleOptions
+    ruleOptions,
+    replaceSingleChoice = false,
+    appendOnlyChoices = false
 }) => {
     const [tempChoices, setTempChoices] = useState([]);
-    const limit = getChoiceLimitForFeature(feature, level);
+    const [replacementIndex, setReplacementIndex] = useState(null);
+    const limit = resolveFeatureChoiceLimit(feature, level);
     const isMulti = limit > 1;
+    const initialChoiceCount = Array.isArray(currentChoice)
+        ? currentChoice.length
+        : (currentChoice ? 1 : 0);
 
     const isSubclassChoice = feature?.type === 'subclass_choice';
     // Logic to check if choice is already made (locked)
     const isLocked = isSubclassChoice && currentChoice && currentChoice !== "";
+    const isSingleReplacement = replaceSingleChoice && !isSubclassChoice;
 
     // Initialize temp choices from currentChoice
     useEffect(() => {
         if (isOpen) {
             const initial = Array.isArray(currentChoice) ? currentChoice : (currentChoice ? [currentChoice] : []);
             setTempChoices(initial);
+            setReplacementIndex(null);
         }
     }, [isOpen, currentChoice]);
 
     if (!isOpen || !feature) return null;
     const groupedOptions = !Array.isArray(options);
+    const flatOptions = Array.isArray(options) ? options : Object.values(options).flat();
 
     const allowDuplicates = feature?.details?.choice?.allow_duplicates;
 
-    const handleToggleOption = (optKey) => {
+    const handleToggleOption = async (optKey) => {
         if (isLocked) return; // Prevent interaction if locked
+
+        if (isSingleReplacement) {
+            if (replacementIndex === null || tempChoices.includes(optKey)) return;
+            const nextChoices = [...tempChoices];
+            nextChoices[replacementIndex] = optKey;
+            const saved = await onSelect(feature.id, nextChoices);
+            if (saved === false) return;
+            onClose();
+            return;
+        }
+
+        if (appendOnlyChoices) {
+            setTempChoices(prev => {
+                if (prev.includes(optKey) || prev.length >= limit) return prev;
+                return [...prev, optKey];
+            });
+            return;
+        }
 
         if (isMulti) {
             if (allowDuplicates) return; // Handled by + / - buttons
@@ -1390,6 +1405,7 @@ const FeatureChoiceOverlay = ({
 
     const handleSaveMulti = () => {
         if (isLocked) return;
+        if (appendOnlyChoices && tempChoices.length <= initialChoiceCount) return;
         onSelect(feature.id, tempChoices);
         onClose();
     };
@@ -1399,6 +1415,9 @@ const FeatureChoiceOverlay = ({
         const count = tempChoices.filter(k => k === optKey).length;
         const isSelected = count > 0;
         const optName = typeof opt === 'string' ? opt : opt.name;
+        const selectionBlocked = isSingleReplacement
+            ? replacementIndex === null || isSelected
+            : appendOnlyChoices && isSelected;
         const prerequisiteWarning = opt.prerequisite
             ? checkFeatPrerequisites(
                 opt.prerequisite, character, level, classRules, allClassRules, ruleOptions
@@ -1414,9 +1433,9 @@ const FeatureChoiceOverlay = ({
                 className={`choice-option-card
                     ${isSelected ? 'selected' : ''}
                     ${isLocked ? 'locked' : ''}
-                    ${prerequisiteBlocked ? 'disabled' : ''}
+                ${prerequisiteBlocked || selectionBlocked ? 'disabled' : ''}
                 `}
-                onClick={() => !allowDuplicates && !prerequisiteBlocked && handleToggleOption(optKey)}
+            onClick={() => !allowDuplicates && !prerequisiteBlocked && !selectionBlocked && handleToggleOption(optKey)}
             >
                 <div className="option-name">
                     {optName}
@@ -1473,7 +1492,11 @@ const FeatureChoiceOverlay = ({
                     <div className="header-titles">
                         <h3>Choose for {feature.name}</h3>
                         <span className="choice-limit-hint">
-                            Select {isMulti ? `up to ${limit}` : 'one'} ({tempChoices.length}/{limit})
+                            {isSingleReplacement
+                                ? "Replace exactly one of your existing choices."
+                                : appendOnlyChoices
+                                    ? `Add choices (${tempChoices.length - initialChoiceCount}/${limit - initialChoiceCount})`
+                                    : `Select ${isMulti ? `up to ${limit}` : 'one'} (${tempChoices.length}/${limit})`}
                         </span>
                         {isSubclassChoice && !isLocked && (
                             <p className="subclass-warning" style={{ color: '#ff4444', fontWeight: 'bold', marginTop: '5px', fontSize: '0.85rem' }}>
@@ -1488,6 +1511,34 @@ const FeatureChoiceOverlay = ({
                     </div>
                     <button className="close-btn" onClick={onClose}>✕</button>
                 </div>
+                {isSingleReplacement && (
+                    <div className="choice-replacement-selector">
+                        <p>Choose one mastery to replace:</p>
+                        <div className="choice-replacement-options">
+                            {tempChoices.map((choice, index) => {
+                                const selectedOption = flatOptions.find(option =>
+                                    (typeof option === "string" ? option : (option.id || option.name)) === choice
+                                );
+                                const label = typeof selectedOption === "string"
+                                    ? selectedOption
+                                    : (selectedOption?.name || choice);
+                                return (
+                                    <button
+                                        key={`${choice}-${index}`}
+                                        type="button"
+                                        className={replacementIndex === index ? "selected" : ""}
+                                        onClick={() => setReplacementIndex(index)}
+                                    >
+                                        {label}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                        {replacementIndex !== null && (
+                            <p>Select a different weapon below to replace this mastery.</p>
+                        )}
+                    </div>
+                )}
                 <div className="choice-options-container">
                     {!groupedOptions ? (
                         options.map((opt, idx) => (
@@ -1509,10 +1560,14 @@ const FeatureChoiceOverlay = ({
                         ))
                     )}
                 </div>
-                {isMulti && (
+                {isMulti && !isSingleReplacement && (
                     <div className="choice-overlay-footer">
-                        <button className="save-choice-btn" onClick={handleSaveMulti}>
-                            Save {tempChoices.length} Selections
+                        <button
+                            className="save-choice-btn"
+                            onClick={handleSaveMulti}
+                            disabled={appendOnlyChoices && tempChoices.length <= initialChoiceCount}
+                        >
+                            {appendOnlyChoices ? "Add Choices" : `Save ${tempChoices.length} Selections`}
                         </button>
                     </div>
                 )}
@@ -2533,6 +2588,7 @@ function CharacterSheet() {
     const [showSpellOverlay, setShowSpellOverlay] = useState(false);
     const [spellOverlayMinimized, setSpellOverlayMinimized] = useState(false);
     const [featureChoices, setFeatureChoices] = useState({});
+    const [featureChoiceChangeTokens, setFeatureChoiceChangeTokens] = useState({});
     const [featureNotes, setFeatureNotes] = useState({});
     const [spellSlotsCurrent, setSpellSlotsCurrent] = useState({});
 
@@ -2580,6 +2636,8 @@ function CharacterSheet() {
     // New HP related states
     const [currentHp, setCurrentHp] = useState(0);
     const [currentHpInput, setCurrentHpInput] = useState("0");
+    const [temporaryHp, setTemporaryHp] = useState(0);
+    const [temporaryHpInput, setTemporaryHpInput] = useState("0");
     const [showHpHint, setShowHpHint] = useState(false);
     const [deathSaves, setDeathSaves] = useState({ successes: 0, failures: 0 });
     const [baseMaxHp, setBaseMaxHp] = useState(0);
@@ -2590,6 +2648,10 @@ function CharacterSheet() {
     useEffect(() => {
         setCurrentHpInput(String(currentHp));
     }, [currentHp]);
+
+    useEffect(() => {
+        setTemporaryHpInput(String(temporaryHp));
+    }, [temporaryHp]);
 
     useEffect(() => {
         if (viewOnly) return;
@@ -2690,6 +2752,7 @@ function CharacterSheet() {
             setActiveFeatures(data.data.activeFeatures || []);
             setFeatureUses(data.data.featureUses || {});
             setFeatureChoices(data.data.featureChoices || {});
+            setFeatureChoiceChangeTokens(data.data.featureChoiceChangeTokens || {});
             setFeatureNotes(data.data.featureNotes || {});
             setSpellSlotsCurrent(data.data.spell_slots_current || {});
             setCharacterLoaded(true);
@@ -2701,6 +2764,8 @@ function CharacterSheet() {
             setMaxHpModifier(initialMaxHpModifier);
             setEffectiveMaxHp(initialBaseMaxHp + initialMaxHpModifier);
             setCurrentHp(Math.floor(data.data.hp_current || 0));
+            const savedTemporaryHp = Number(data.data.temp_hp);
+            setTemporaryHp(normalizeTemporaryHp(savedTemporaryHp));
             const savedDeathSaves = data.data.death_saves || {};
             setDeathSaves({
                 successes: normalizeDeathSaveCount(savedDeathSaves.successes),
@@ -3064,74 +3129,124 @@ function CharacterSheet() {
         }
     }, [showXpEditor, xp]);
 
-    const handleFeatureChoice = useCallback((featureId, choice, feature = null, isPreview = false) => {
+    const handleFeatureChoice = useCallback(async (
+        featureId,
+        choice,
+        feature = null,
+        isPreview = false,
+        isRestChoiceChange = false
+    ) => {
         if (isPreview) {
             setPreviewChoices(prev => ({ ...prev, [featureId]: choice }));
+            return true;
+        }
+        const nextTokens = isRestChoiceChange
+            ? consumeFeatureRestChoiceChange(featureChoiceChangeTokens, featureId)
+            : null;
+        if (isRestChoiceChange && !nextTokens) return false;
+
+        const next = { ...featureChoices };
+        if (
+            feature &&
+            (featureId.includes("feat_or_asi") || featureId.includes("epic_boon")) &&
+            !featureId.includes("_sub_")
+        ) {
+            Object.keys(next).forEach(key => {
+                if (key.startsWith(`${featureId}_sub_`)) {
+                    delete next[key];
+                }
+            });
+        }
+        next[featureId] = choice;
+
+        const updatePayload = { featureChoices: next };
+        if (isRestChoiceChange) {
+            updatePayload.featureChoiceChangeTokens = nextTokens;
+            if (!await saveCharacter(updatePayload)) {
+                addAlert("Could not save this mastery change. Please try again.", "error");
+                return false;
+            }
+            setFeatureChoices(next);
+            setFeatureChoiceChangeTokens(nextTokens);
+            return true;
+        }
+
+        setFeatureChoices(next);
+        if (featureId.includes('_subclass')) {
+            const subclassId = Array.isArray(choice)
+                ? (typeof choice[0] === 'string'
+                    ? choice[0]
+                    : (choice[0].id || choice[0].name))
+                : (typeof choice === 'string'
+                    ? choice
+                    : (choice.id || choice.name));
+
+            updatePayload.subclass = subclassId;
+            updatePayload.subclass_class = feature.classId;
+            setCharacter(prevChar => {
+                if (!prevChar) return prevChar;
+                const updatedClassLevels = prevChar.data.class_levels.map(cls => {
+                    if (
+                        feature &&
+                        cls.class_name.toLowerCase() === feature.classId.toLowerCase()
+                    ) {
+                        return {
+                            ...cls,
+                            subclass: subclassId
+                        };
+                    }
+                    return cls;
+                });
+                return {
+                    ...prevChar,
+                    class: {
+                        ...prevChar.class,
+                        subclass: subclassId
+                    },
+                    data: {
+                        ...prevChar.data,
+                        subclass: subclassId,
+                        class_levels: updatedClassLevels
+                    }
+                };
+            });
+        }
+
+        saveCharacter(updatePayload);
+        return true;
+    }, [addAlert, featureChoiceChangeTokens, featureChoices, saveCharacter]);
+
+    const openRestChoiceChange = (feature, options) => {
+        if (
+            !resolveFeatureRestChoiceChange(feature, "long") ||
+            !(featureChoiceChangeTokens[feature.id] > 0)
+        ) {
             return;
         }
-        setFeatureChoices(prev => {
-            const next = { ...prev };
-            // If the main feat/boon choice changes, remove any old sub-choices
-            if (
-                feature &&
-                (featureId.includes("feat_or_asi") || featureId.includes("epic_boon")) &&
-                !featureId.includes("_sub_")
-            ) {
-                Object.keys(next).forEach(key => {
-                    if (key.startsWith(`${featureId}_sub_`)) {
-                        delete next[key];
-                    }
-                });
-            }
-            // Save the new choice
-            next[featureId] = choice;
-            // Check if this choice is a subclass choice
-            const updatePayload = { featureChoices: next };
-            const isSubclassChoice = featureId.includes('_subclass');
-            if (isSubclassChoice) {
-                const subclassId = Array.isArray(choice)
-                    ? (typeof choice[0] === 'string'
-                        ? choice[0]
-                        : (choice[0].id || choice[0].name))
-                    : (typeof choice === 'string'
-                        ? choice
-                        : (choice.id || choice.name));
 
-                updatePayload.subclass = subclassId;
-                updatePayload.subclass_class = feature.classId;
-                // Update local state IMMEDIATELY so features appear without reload
-                setCharacter(prevChar => {
-                    if (!prevChar) return prevChar;
-                    const updatedClassLevels = prevChar.data.class_levels.map(cls => {
-                        if (
-                            feature &&
-                            cls.class_name.toLowerCase() === feature.classId.toLowerCase()
-                        ) {
-                            return {
-                                ...cls,
-                                subclass: subclassId
-                            };
-                        }
-                        return cls;
-                    });
-                    return {
-                        ...prevChar,
-                        class: {
-                            ...prevChar.class,
-                            subclass: subclassId
-                        },
-                        data: {
-                            ...prevChar.data,
-                            subclass: subclassId,
-                            class_levels: updatedClassLevels
-                        }
-                    };
-                });
-            }
-            saveCharacter(updatePayload);
-            return next;
+        setChoiceOverlay({
+            isOpen: true,
+            feature,
+            options,
+            replaceSingleChoice: true,
+            isRestChoiceChange: true
         });
-    }, [saveCharacter]);
+    };
+
+    const dismissRestChoiceChange = async (featureId) => {
+        const nextTokens = consumeFeatureRestChoiceChange(
+            featureChoiceChangeTokens,
+            featureId
+        );
+        if (!nextTokens) return;
+
+        if (!await saveCharacter({ featureChoiceChangeTokens: nextTokens })) {
+            addAlert("Could not save this decision. Please try again.", "error");
+            return;
+        }
+
+        setFeatureChoiceChangeTokens(nextTokens);
+    };
 
     const handleLevelUp = () => {
         if (!character) return;
@@ -3397,28 +3512,23 @@ function CharacterSheet() {
     };
 
     const toggleFeatureActive = (featureId) => {
-        setActiveFeatures(prevActive => {
-            const isActive = prevActive.includes(featureId);
+        const feature = availableFeatures.find(item => item.id === featureId);
+        const { maxUses } = resolveFeatureActivation(feature, character?.level);
+        const isActive = activeFeatures.includes(featureId);
 
-            const nextActive = isActive
-                ? prevActive.filter(id => id !== featureId)
-                : [...prevActive, featureId];
+        if (!isActive && maxUses !== null) {
+            const currentUses = featureUses[featureId] ?? maxUses;
+            if (currentUses <= 0) return;
+            setFeatureUses(prevUses => ({
+                ...prevUses,
+                [featureId]: currentUses - 1
+            }));
+        }
 
-            setFeatureUses(prevUses => {
-                const currentUses = prevUses?.[featureId] ?? 0;
-
-                const nextUses = {
-                    ...prevUses,
-                    [featureId]: isActive
-                        ? currentUses + 1
-                        : Math.max(0, currentUses - 1)
-                };
-
-                return nextUses;
-            });
-
-            return nextActive;
-        });
+        setActiveFeatures(prevActive => isActive
+            ? prevActive.filter(id => id !== featureId)
+            : [...prevActive, featureId]
+        );
     };
 
     const updateCurrentHp = (value) => {
@@ -3435,6 +3545,28 @@ function CharacterSheet() {
             saveCharacter(updates);
         }
         setCurrentHp(val);
+    };
+
+    const updateTemporaryHp = (value) => {
+        const val = normalizeTemporaryHp(value);
+        setTemporaryHp(val);
+        setTemporaryHpInput(String(val));
+        saveCharacter({ temp_hp: val });
+    };
+
+    const commitTemporaryHpInput = () => {
+        let result;
+        try {
+            result = evaluateArithmeticExpression(temporaryHpInput);
+            if (!Number.isFinite(result)) {
+                throw new Error("Temporary hit points must be a finite number");
+            }
+        } catch {
+            addAlert("Enter a valid temporary HP calculation using numbers and +, -, *, or /.", "warning");
+            return;
+        }
+
+        updateTemporaryHp(result);
     };
 
     const updateDeathSave = (saveType) => {
@@ -3509,13 +3641,24 @@ function CharacterSheet() {
         const loadingId = addAlert(`Processing ${restType.charAt(0).toUpperCase() + restType.slice(1)} Rest...`, "loading", 0);
         try {
             const endpoint = restType === 'long' ? 'long' : 'short';
+            const requestData = restType === "long"
+                ? {
+                    ...restData,
+                    featureChoiceChangeTokens: grantFeatureRestChoiceChanges(
+                        availableFeatures,
+                        "long",
+                        featureChoiceChangeTokens,
+                        featureChoices
+                    )
+                }
+                : restData;
             const response = await fetch(`${API_BASE_URL}/api/characters/${id}/rest/${endpoint}`, {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json",
                     "Authorization": `Bearer ${token}`
                 },
-                body: JSON.stringify(restData)
+                body: JSON.stringify(requestData)
             });
 
             if (!response.ok) throw new Error(`Failed to process ${restType} rest`);
@@ -4129,7 +4272,8 @@ function CharacterSheet() {
                         source: `Class: ${rules.name}`,
                         level: lvl,
                         classId: classId,
-                        classLevel: parseInt(lvl)
+                        classLevel: parseInt(lvl),
+                        currentClassLevel: classEntry.level
                     })));
                 }
             });
@@ -4155,7 +4299,8 @@ function CharacterSheet() {
                             source: `Subclass: ${subclassInfo.name}`,
                             level: lvl,
                             classId: classId,
-                            classLevel: parseInt(lvl)
+                            classLevel: parseInt(lvl),
+                            currentClassLevel: classEntry.level
                         }))
                     );
                 }
@@ -4262,7 +4407,14 @@ function CharacterSheet() {
         if (!character) return 10;
 
         const dexMod = calculateModifier(character.data.abilities.dexterity);
-        const conMod = calculateModifier(character.data.abilities.constitution);
+        const featureArmorClass = resolveFeatureArmorClass(
+            availableFeatures,
+            inventoryItems,
+            armorRules,
+            character.data.abilities,
+            character.data.ac_modifier || 0
+        );
+        if (featureArmorClass !== null) return featureArmorClass;
 
         let baseAC = 10;
         let dexBonus = dexMod;
@@ -4287,16 +4439,6 @@ function CharacterSheet() {
             baseAC = rules.baseAC;
             if (rules.dexLimit !== null) {
                 dexBonus = Math.min(dexMod, rules.dexLimit);
-            }
-        } else {
-            // Unarmored
-            const hasBarbarianUnarmored = availableFeatures.some(f => f.id === "barbarian_unarmored_defense");
-            if (hasBarbarianUnarmored) {
-                baseAC = 10;
-                dexBonus = dexMod + conMod;
-            } else {
-                baseAC = 10;
-                dexBonus = dexMod;
             }
         }
 
@@ -4324,36 +4466,10 @@ function CharacterSheet() {
 
 
     // --- Dynamic Defenses Logic ---
-    const defenses = useMemo(() => {
-        const result = { resistances: [], immunities: [] };
-
-        if (!availableFeatures) return result;
-
-        availableFeatures.forEach(f => {
-            // Rage is not currently activated through the character sheet.
-            if (f.id === "barbarian_rage" || f.id.includes("_barbarian_rage_")) {
-                return;
-            }
-
-            if (f.details?.Resistances) {
-                const res = typeof f.details.Resistances === "string"
-                    ? f.details.Resistances.split(", ")
-                    : f.details.Resistances;
-
-                result.resistances = [...new Set([...result.resistances, ...res])];
-            }
-
-            if (f.details?.Immunities) {
-                const imm = typeof f.details.Immunities === "string"
-                    ? f.details.Immunities.split(", ")
-                    : f.details.Immunities;
-
-                result.immunities = [...new Set([...result.immunities, ...imm])];
-            }
-        });
-
-        return result;
-    }, [availableFeatures]);
+    const defenses = useMemo(
+        () => resolveFeatureDefenses(availableFeatures, activeFeatures),
+        [availableFeatures, activeFeatures]
+    );
 
     const conditions = useMemo(() => character?.data?.conditions || { exhaustion: 0 }, [character]);
 
@@ -5042,6 +5158,36 @@ function CharacterSheet() {
                             })}>
                                 {effectiveMaxHp}
                             </span>
+                            <div
+                                className={`temp-hp-control ${temporaryHp !== 0 ? "active" : ""}`}
+                                title="Damage is applied to Temporary Hit Points before Current Hit Points."
+                            >
+                                {viewOnly ? (
+                                    <span className="temp-hp-value">{temporaryHp}</span>
+                                ) : (
+                                    <input
+                                        type="text"
+                                        inputMode="text"
+                                        maxLength={7}
+                                        value={temporaryHpInput}
+                                        onChange={(event) => {
+                                            const sanitized = event.target.value
+                                                .replace(/[^0-9+\-*/]/g, "")
+                                                .slice(0, 7);
+                                            setTemporaryHpInput(sanitized);
+                                        }}
+                                        onKeyDown={(event) => {
+                                            if (event.key === "Enter") {
+                                                event.preventDefault();
+                                                commitTemporaryHpInput();
+                                            }
+                                        }}
+                                        className="temp-hp-input"
+                                        aria-label="Temporary Hit Points; enter a number or calculation and press Enter"
+                                    />
+                                )}
+                                <span className="temp-hp-label">TEMP HP</span>
+                            </div>
                             <div className={`ac-display ${!viewOnly ? "editable" : ""}`} title={viewOnly ? "Armor Class" : "Click to edit Armor Class"}>
                                 <div
                                     className={`ac-shield ${!viewOnly ? 'clickable' : ''}`}
@@ -5079,9 +5225,12 @@ function CharacterSheet() {
                         {ABILITY_SCORES.map(({ name, key }) => {
                             const score = character.data?.abilities?.[key] ?? 10;
                             const mod = calculateModifier(score);
-                            const hasAdvantage =
-                                activeFeatures.includes("barbarian_rage") &&
-                                key === "strength";
+                            const hasAdvantage = featureGrantsAdvantage(
+                                availableFeatures,
+                                activeFeatures,
+                                "ability_check",
+                                key
+                            );
                             return (
                                 <div
                                     key={key}
@@ -5097,7 +5246,7 @@ function CharacterSheet() {
                                     <span className="ability-name">{name.slice(0, 3).toUpperCase()}</span>
                                     <span className="ability-mod">{mod >= 0 ? "+" : ""}{mod}</span>
                                     <span className="ability-score">{score}</span>
-                                    {hasAdvantage && <div className="adv-indicator" title="Advantage from Rage">✧ ADV</div>}
+                                    {hasAdvantage && <div className="adv-indicator" title="Advantage from an active feature">✧ ADV</div>}
                                 </div>
                             );
                         })}
@@ -5113,9 +5262,18 @@ function CharacterSheet() {
                             const base = calculateModifier(score);
                             const isProficient = proficientSaves.includes(key);
                             const total = base + (isProficient ? currentProficiencyBonus : 0);
-                            const hasAdvantage =
-                                activeFeatures.includes("barbarian_rage") &&
-                                key === "strength";
+                            const advantageSources = resolveFeatureAdvantageSources(
+                                availableFeatures,
+                                activeFeatures,
+                                "saving_throw",
+                                key
+                            );
+                            const hasAdvantage = advantageSources.length > 0;
+                            const advantageTooltip = advantageSources
+                                .map(({ featureName, note }) =>
+                                    `Advantage from ${featureName}${note ? `. ${note}` : "."}`
+                                )
+                                .join("\n");
                             return (
                                 <div key={key} className={`save-row ${hasAdvantage ? 'has-adv' : ''}`}>
                                     <span
@@ -5126,7 +5284,20 @@ function CharacterSheet() {
                                     <span className="save-name">{name}</span>
                                     <span className="save-total">
                                         {total >= 0 ? "+" : ""}{total}
-                                        {hasAdvantage && <span className="adv-note">Advantage</span>}
+                                        {hasAdvantage && (
+                                            <span className="save-advantage">
+                                                <span className="adv-note">Advantage</span>
+                                                <span
+                                                    className="advantage-info-icon"
+                                                    role="img"
+                                                    aria-label={advantageTooltip}
+                                                    title={advantageTooltip}
+                                                    tabIndex={0}
+                                                >
+                                                    i
+                                                </span>
+                                            </span>
+                                        )}
                                     </span>
                                 </div>
                             );
@@ -5219,7 +5390,12 @@ function CharacterSheet() {
                                 allClassRules={allClassRules}
                                 ruleOptions={ruleOptions}
                                 featureChoices={featureChoices}
-                                onUpdateChoice={(feature, options) => setChoiceOverlay({ isOpen: true, feature, options })}
+                                onUpdateChoice={(feature, options, choiceMode = {}) =>
+                                    setChoiceOverlay({ isOpen: true, feature, options, ...choiceMode })
+                                }
+                                featureChoiceChangeTokens={featureChoiceChangeTokens}
+                                onAcceptRestChoiceChange={openRestChoiceChange}
+                                onDismissRestChoiceChange={dismissRestChoiceChange}
                                 featureNotes={featureNotes}
                                 setFeatureNotes={setFeatureNotes}
                                 availableSpells={availableSpells}
@@ -5255,12 +5431,18 @@ function CharacterSheet() {
                                     allClassRules={allClassRules}
                                     ruleOptions={ruleOptions}
                                     featureChoices={featureChoices}
-                                    onUpdateChoice={(feature, options) => setChoiceOverlay({ isOpen: true, feature, options })}
+                                    onUpdateChoice={(feature, options, choiceMode = {}) =>
+                                        setChoiceOverlay({ isOpen: true, feature, options, ...choiceMode })
+                                    }
+                                    featureChoiceChangeTokens={featureChoiceChangeTokens}
+                                    onAcceptRestChoiceChange={openRestChoiceChange}
+                                    onDismissRestChoiceChange={dismissRestChoiceChange}
                                     featureNotes={featureNotes}
                                     setFeatureNotes={setFeatureNotes}
                                     availableSpells={availableSpells}
                                     availableSpellsByClass={availableSpellsByClass}
                                     viewOnly={viewOnly}
+                                    isAuthorized={isAuthorized}
                                 />
                             ))}
                         </div>
@@ -5464,9 +5646,9 @@ function CharacterSheet() {
                     activeFeatures={activeFeatures}
                     onToggleFeature={toggleFeatureActive}
                     featureChoices={featureChoices}
-                    onUpdateChoice={(feat, options) => {
+                    onUpdateChoice={(feat, options, choiceMode = {}) => {
                         if (levelUpMinimized) setLevelUpMinimized(false);
-                        setChoiceOverlay({ isOpen: true, feature: feat, options });
+                        setChoiceOverlay({ isOpen: true, feature: feat, options, ...choiceMode });
                     }}
                     resolveOptionsForFeature={(feat) =>
                         resolveOptionsForFeature(
@@ -5814,7 +5996,7 @@ function CharacterSheet() {
                                                                                 availableSpells,
                                                                                 availableSpellsByClass
                                                                             );
-                                                                            const choiceLimit = getChoiceLimitForFeature(feature, previewLevel);
+                                                                            const choiceLimit = resolveFeatureChoiceLimit(feature, previewLevel);
                                                                             const hasChoices = options.length > 0 && choiceLimit > 0;
                                                                             const choice = previewChoices[feature.id];
                                                                             const isExpanded = previewExpandedFeatures[feature.id];
@@ -6071,7 +6253,13 @@ function CharacterSheet() {
                 isOpen={choiceOverlay.isOpen}
                 feature={choiceOverlay.feature}
                 options={choiceOverlay.options || []}
-                onSelect={(fid, c) => handleFeatureChoice(fid, c, choiceOverlay.feature, choiceOverlay.isPreview)}
+                onSelect={(fid, c) => handleFeatureChoice(
+                    fid,
+                    c,
+                    choiceOverlay.feature,
+                    choiceOverlay.isPreview,
+                    choiceOverlay.isRestChoiceChange
+                )}
                 currentChoice={choiceOverlay.feature ? (choiceOverlay.isPreview ? previewChoices[choiceOverlay.feature.id] : featureChoices[choiceOverlay.feature.id]) : null}
                 onClose={() => setChoiceOverlay({ isOpen: false, feature: null })}
                 level={choiceOverlay.isPreview ? previewLevel : character.level}
@@ -6083,6 +6271,8 @@ function CharacterSheet() {
                 }
                 allClassRules={allClassRules}
                 ruleOptions={ruleOptions}
+                replaceSingleChoice={choiceOverlay.replaceSingleChoice}
+                appendOnlyChoices={choiceOverlay.appendOnlyChoices}
             />
 
             {

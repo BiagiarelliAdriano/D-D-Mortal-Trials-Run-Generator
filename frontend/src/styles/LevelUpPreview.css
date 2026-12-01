@@ -55,15 +55,8 @@
     gap: 10px;
     overflow-x: auto;
     padding: 10px 5px 25px 5px;
-    scrollbar-width: none; /* Firefox */
     flex-shrink: 0;
 }
-
-.level-selector::-webkit-scrollbar {
-    display: none; /* Chrome/Safari/Edge */
-}
-
-
 
 .level-btn {
     flex: 0 0 42px;

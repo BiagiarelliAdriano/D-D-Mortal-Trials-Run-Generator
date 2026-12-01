@@ -6,7 +6,13 @@ from flask import Flask, request, render_template, redirect, url_for, jsonify, s
 from datetime import datetime
 from flask_migrate import Migrate
 from flask_cors import CORS
-from flask_jwt_extended import JWTManager, create_access_token, jwt_required, get_jwt_identity
+from flask_jwt_extended import (
+    JWTManager,
+    create_access_token,
+    create_refresh_token,
+    jwt_required,
+    get_jwt_identity,
+)
 from models import db, Run, Character, User, HostedRun, SessionParticipant, RecoveryRequest, Report, UserNotification
 from encounter_generator.encounter_logic import generate_all_encounters, generate_run_for_mode
 from encounter_generator.generator import generate_divine_blessing
@@ -696,6 +702,7 @@ app.config["SQLALCHEMY_DATABASE_URI"] = uri
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 app.config["JWT_SECRET_KEY"] = os.getenv("JWT_SECRET_KEY")
 app.config["JWT_ACCESS_TOKEN_EXPIRES"] = 604800 # 7 days in seconds
+app.config["JWT_REFRESH_TOKEN_EXPIRES"] = 2592000 # 30 days in seconds
 
 db.init_app(app)
 migrate = Migrate(app, db)
@@ -820,6 +827,22 @@ def get_weapons():
 # Auth API
 # ------------------------
 
+def create_auth_response(user):
+    return {
+        "token": create_access_token(identity=str(user.id)),
+        "refresh_token": create_refresh_token(identity=str(user.id)),
+        "user": {
+            "id": user.id,
+            "username": user.username,
+            "avatar": user.avatar,
+            "is_admin": user.is_admin,
+            "patreon_connected": user.patreon_connected,
+            "patreon_tier": user.patreon_tier,
+            "has_unlimited_access": user.has_unlimited_access()
+        }
+    }
+
+
 @app.route("/api/auth/register", methods=["POST"])
 def register():
     data = request.json
@@ -850,19 +873,9 @@ def register():
     db.session.add(user)
     db.session.commit()
     
-    access_token = create_access_token(identity=str(user.id))
     return jsonify({
         "success": True,
-        "token": access_token, 
-        "user": {
-            "id": user.id, 
-            "username": user.username, 
-            "avatar": user.avatar,
-            "is_admin": user.is_admin,
-            "patreon_connected": user.patreon_connected,
-            "patreon_tier": user.patreon_tier,
-            "has_unlimited_access": user.has_unlimited_access()
-        }
+        **create_auth_response(user)
     }), 201
 
 
@@ -1032,20 +1045,25 @@ def login():
         if not user.check_security_answer(security_answer):
             return jsonify({"error": "Incorrect security answer. Access denied."}), 401
         
-    access_token = create_access_token(identity=str(user.id))
     return jsonify({
         "success": True,
-        "token": access_token, 
-        "user": {
-            "id": user.id, 
-            "username": user.username, 
-            "avatar": user.avatar,
-            "is_admin": user.is_admin,
-            "patreon_connected": user.patreon_connected,
-            "patreon_tier": user.patreon_tier,
-            "has_unlimited_access": user.has_unlimited_access()
-        }
+        **create_auth_response(user)
     }), 200
+
+
+@app.route("/api/auth/refresh", methods=["POST"])
+@jwt_required(refresh=True)
+def refresh_auth():
+    current_user_id = get_jwt_identity()
+    user = db.session.get(User, current_user_id)
+    if not user:
+        return jsonify({"error": "User not found"}), 401
+
+    return jsonify({
+        "success": True,
+        **create_auth_response(user)
+    }), 200
+
 
 def sync_patreon_status(user, force=False):
     import requests
@@ -1346,15 +1364,7 @@ def verify_token():
         
     return jsonify({
         "success": True,
-        "user": {
-            "id": user.id, 
-            "username": user.username, 
-            "avatar": user.avatar,
-            "is_admin": user.is_admin,
-            "patreon_connected": user.patreon_connected,
-            "patreon_tier": user.patreon_tier,
-            "has_unlimited_access": user.has_unlimited_access()
-        }
+        **create_auth_response(user)
     }), 200
 
 @app.route("/api/auth/security-question", methods=["GET"])
@@ -2522,6 +2532,17 @@ def api_character_long_rest(char_id):
                     # Long rest always fully restores
                     feature_uses.pop(feat_id, None)
         data["featureUses"] = feature_uses
+
+    choice_change_tokens = req_data.get("featureChoiceChangeTokens")
+    if isinstance(choice_change_tokens, dict):
+        data["featureChoiceChangeTokens"] = {
+            feature_id: count
+            for feature_id, count in choice_change_tokens.items()
+            if isinstance(feature_id, str)
+            and isinstance(count, int)
+            and not isinstance(count, bool)
+            and count > 0
+        }
 
     character.set_data(data)
     
