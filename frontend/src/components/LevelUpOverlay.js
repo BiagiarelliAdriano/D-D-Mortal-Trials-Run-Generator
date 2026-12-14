@@ -386,6 +386,7 @@ const LuFeatureCard = ({ feature, isExpanded, onToggle, currentLevel, upgrades, 
         }
     }
     const restChoiceChange = resolveFeatureRestChoiceChange(feature, "long");
+    const isAspectOfWilds = feature.ruleId === "wild_heart_aspect_of_the_wilds";
     const currentChoices = Array.isArray(currentChoice)
         ? currentChoice
         : (currentChoice ? [currentChoice] : []);
@@ -421,11 +422,11 @@ const LuFeatureCard = ({ feature, isExpanded, onToggle, currentLevel, upgrades, 
                             onClick={(e) => {
                                 e.stopPropagation();
                                 onUpdateChoice(feature, options, {
-                                    appendOnlyChoices: Boolean(restChoiceChange)
+                                    appendOnlyChoices: Boolean(restChoiceChange && !isAspectOfWilds)
                                 });
                             }}
                         >
-                            {restChoiceChange
+                            {restChoiceChange && !isAspectOfWilds
                                 ? "Add Mastery"
                                 : (currentChoice ? "Change Choice" : "Choose")}
                         </button>

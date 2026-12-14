@@ -47,6 +47,7 @@ const RestOverlay = ({
     maxHp,
     classRules,
     availableFeatures,
+    featureChoices,
     onClose,
     onCompleteRest,
     preselectedRest
@@ -72,12 +73,12 @@ const RestOverlay = ({
     const tempHp = Math.min(maxHp, currentHp + hpRegained);
 
     const analyzeRecharge = useCallback((feature, restType) => {
-        const level = character?.level || 1;
+        const level = feature.currentClassLevel ?? character?.level ?? 1;
         const details = feature.details || {};
         const rechargeRaw = toSearchableText(details.recharge ?? details.Recharge);
         const triggerRaw = toSearchableText(details.trigger ?? details.Trigger);
 
-        const usesData = details.Uses ?? details.uses;
+        const usesData = details.Uses ?? details.uses ?? details.pool_size;
         const maxUses = resolveScaledUses(usesData, level);
 
         const combined = (
@@ -131,7 +132,18 @@ const RestOverlay = ({
                 const info = analyzeRecharge(feature, type);
                 if (info) {
                     if (info.type === 'recharge') recharging.push({ ...feature, _rechargeInfo: info });
-                    else triggering.push(feature);
+                    else {
+                        const choice = featureChoices?.[feature.id];
+                        const hasSelectedChoice = Array.isArray(choice)
+                            ? choice.length > 0
+                            : Boolean(choice);
+                        if (
+                            !resolveFeatureRestChoiceChange(feature, type) ||
+                            hasSelectedChoice
+                        ) {
+                            triggering.push(feature);
+                        }
+                    }
                 }
             });
             return { recharging, triggering };
@@ -140,8 +152,7 @@ const RestOverlay = ({
             short: getFeatures('short'),
             long: getFeatures('long')
         };
-    }, [availableFeatures, analyzeRecharge]);
-
+    }, [availableFeatures, analyzeRecharge, featureChoices]);
     useEffect(() => {
         if (show) {
             setHpRegained(0);
@@ -344,6 +355,10 @@ const RestOverlay = ({
                                         <i className="fa-solid fa-dice-d20"></i>
                                         <div className="benefit-info"><span className="title">Hit Dice</span><span className="desc"> Regain to max</span></div>
                                     </div>
+                                    <div className="benefit-card">
+                                        <i className="fa-solid fa-shield-heart"></i>
+                                        <div className="benefit-info"><span className="title">Temporary HP</span><span className="desc">Reset to 0</span></div>
+                                    </div>
                                     {hasSpellcasting && (
                                         <div className="benefit-card highlight">
                                             <i className="fa-solid fa-sparkles"></i>
@@ -359,7 +374,14 @@ const RestOverlay = ({
                                                 <h5>Recharging:</h5>
                                                 {restFeatures.long.recharging.map(f => (
                                                     <div key={f.id} className="recharge-item">
-                                                        <span>{f.name}</span>
+                                                        <span className="recharge-feature-name">
+                                                            {f.name}
+                                                            {f.details?.recharge_note && (
+                                                                <small className="recharge-feature-description">
+                                                                    {f.details.recharge_note}
+                                                                </small>
+                                                            )}
+                                                        </span>
                                                         <span className="amount">Full</span>
                                                     </div>
                                                 ))}

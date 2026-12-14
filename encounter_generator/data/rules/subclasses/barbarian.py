@@ -14,6 +14,27 @@ BARBARIAN_SUBCLASSES = {
                     "name": "Frenzy",
                     "summary": "Deal extra d6s of damage (equal to Rage Bonus) on your first Reckless Attack hit each turn.",
                     "description": "If you use Reckless Attack while your Rage is active, you deal extra damage to the first target you hit on your turn with a Strength-based attack. To determine the extra damage, roll a number of d6s equal to your Rage Damage bonus, and add them together. The damage has the same type as the weapon or Unarmed Strike used for the attack.",
+                    "automation": {
+                        "effects": [
+                            {
+                                "type": "damage_bonus",
+                                "diceCountFromDetail": {
+                                    "featureId": "barbarian_rage",
+                                    "detail": "Rage Damage",
+                                    "die": "d6"
+                                },
+                                "requiresActiveFeatures": [
+                                    "barbarian_rage",
+                                    "barbarian_reckless_attack"
+                                ],
+                                "condition": {
+                                    "attackAbility": "strength",
+                                    "attackType": ["weapon", "unarmed"]
+                                },
+                                "label": "Berserker Frenzy feature"
+                            }
+                        ]
+                    },
                     "details": {
                         "damage_die": "d6",
                         "die_count": "Rage Bonus",
@@ -27,6 +48,15 @@ BARBARIAN_SUBCLASSES = {
                     "name": "Mindless Rage",
                     "summary": "Immunity to Charmed and Frightened conditions while Raging; ends existing effects upon entering Rage.",
                     "description": "You have Immunity to the Charmed and Frightened conditions while your Rage is active. If you're Charmed or Frightened when you enter your Rage, the condition ends on you.",
+                    "automation": {
+                        "effects": [
+                            {
+                                "type": "immunity",
+                                "conditions": ["Charmed", "Frightened"],
+                                "requiresActiveFeatures": ["barbarian_rage"]
+                            }
+                        ]
+                    },
                 }
             ],
             10: [
@@ -47,7 +77,8 @@ BARBARIAN_SUBCLASSES = {
                         "action": "Bonus Action",
                         "area": "30ft Emanation",
                         "save_dc": "8 + STR mod + Proficiency Bonus",
-                        "recharge": "Long Rest or expend one Rage use"
+                        "uses": 1,
+                        "recharge": "Long Rest"
                     }
                 }
             ]
@@ -68,19 +99,70 @@ BARBARIAN_SUBCLASSES = {
                         "spells": ["Beast Sense", "Speak with Animals"],
                         "casting_mode": "Ritual only",
                         "ability": "Wisdom"
+                    },
+                    "automation": {
+                        "effects": [
+                            {
+                                "type": "spell_grant",
+                                "spells": ["Beast Sense", "Speak with Animals"],
+                                "ability": "wisdom",
+                                "ritualOnly": True
+                            }
+                        ]
                     }
                 },
                 {
                     "id": "wild_heart_rage_of_the_wilds",
                     "name": "Rage of the Wilds",
-                    "summary": "Choose an animal spirit benefit whenever you activate your Rage.",
-                    "description": "Your Rage taps into the primal power of animals. Whenever you activate your Rage, you gain one of the following options of your choice. \n *Bear*. While your Rage is active, you have Resistance to every damage type except Force, Necrotic, Psychic, and Radiant. \n *Eagle*. When you activate your Rage, you can take the Disengage and Dash actions as part of that Bonus Action. While your Rage is active, you can take a Bonus Action to take both of those actions. \n *Wolf*. While your Rage is active, your allies have Advantage on attack rolls against any enemy of yours within 5 feet of you.",
+                    "summary": "Choose a Bear, Eagle, or Wolf Form whenever you activate your Rage.",
+                    "description": "Your Rage taps into the primal power of animals. Whenever you activate your Rage, choose one of the following Forms. \n *Bear Form*. While your Rage is active, you have Resistance to every damage type except Force, Necrotic, Psychic, and Radiant. \n *Eagle Form*. When you activate your Rage, you can take the Disengage and Dash actions as part of that Bonus Action. While your Rage is active, you can take a Bonus Action to take both of those actions. \n *Wolf Form*. While your Rage is active, your allies have Advantage on attack rolls against any enemy of yours within 5 feet of you.",
                     "details": {
                         "options": {
-                            "Bear": "Resistance to all damage types except Force, Necrotic, Psychic, and Radiant.",
-                            "Eagle": "Dash and Disengage as part of the Bonus Action used to Rage; can take both as a Bonus Action while Raging.",
-                            "Wolf": "Allies have Advantage on attack rolls against enemies within 5ft of you."
+                            "Bear Form": "Resistance to every damage type except Force, Necrotic, Psychic, and Radiant while your Rage is active.",
+                            "Eagle Form": "Dash and Disengage as part of the Bonus Action used to Rage; take both as a Bonus Action while Raging.",
+                            "Wolf Form": "Your allies have Advantage on attack rolls against your enemies within 5 feet of you."
                         }
+                    },
+                    "automation": {
+                        "effects": [
+                            {
+                                "type": "resistance",
+                                "damageTypes": [
+                                    "Acid", "Bludgeoning", "Cold", "Fire", "Lightning",
+                                    "Piercing", "Poison", "Slashing", "Thunder"
+                                ],
+                                "displayOrder": [
+                                    "Acid", "Bludgeoning", "Cold", "Fire", "Lightning",
+                                    "Piercing", "Poison", "Slashing", "Thunder"
+                                ],
+                                "requiresActiveFeatures": ["barbarian_rage"],
+                                "requiresFeatureChoice": {
+                                    "featureId": "wild_heart_rage_of_the_wilds",
+                                    "value": "Bear Form"
+                                }
+                            },
+                            {
+                                "type": "combat_action",
+                                "actionType": "Bonus Action",
+                                "name": "Eagle Bonus Action",
+                                "description": "You can take the Dash and Disengage actions as a Bonus Action.",
+                                "requiresActiveFeatures": ["barbarian_rage"],
+                                "requiresFeatureChoice": {
+                                    "featureId": "wild_heart_rage_of_the_wilds",
+                                    "value": "Eagle Form"
+                                }
+                            },
+                            {
+                                "type": "combat_tag",
+                                "name": "Wolf Form",
+                                "description": "Your allies have Advantage on attack rolls against your enemies within 5 feet of you.",
+                                "requiresActiveFeatures": ["barbarian_rage"],
+                                "requiresFeatureChoice": {
+                                    "featureId": "wild_heart_rage_of_the_wilds",
+                                    "value": "Wolf Form"
+                                }
+                            }
+                        ]
                     }
                 }
             ],
@@ -88,7 +170,7 @@ BARBARIAN_SUBCLASSES = {
                 {
                     "id": "wild_heart_aspect_of_the_wilds",
                     "name": "Aspect of the Wilds",
-                    "summary": "Gain a permanent animal aspect, swappable on a Long Rest.",
+                    "summary": "Choose an animal aspect. You can change your choice whenever you finish a Long Rest.",
                     "description": "You gain one of the following options of your choice. Whenever you finish a Long Rest, you can change your choice. \n *Owl*. You have Darkvision with a range of 60 feet. If you already have Darkvision, its range increases by 60 feet. \n *Panther*. You have a Climb Speed equal to your Speed. \n *Salmon*. You have a Swim Speed equal to your Speed.",
                     "details": {
                         "options": {
@@ -96,7 +178,62 @@ BARBARIAN_SUBCLASSES = {
                             "Panther": "Gain a Climb Speed equal to your Speed.",
                             "Salmon": "Gain a Swim Speed equal to your Speed."
                         },
-                        "recharge": "Long Rest (to swap)"
+                        "choice": {
+                            "choose": 1,
+                            "options": [
+                                {
+                                    "id": "owl",
+                                    "name": "Owl",
+                                    "description": "You have Darkvision with a range of 60 feet. If you already have Darkvision, its range increases by 60 feet."
+                                },
+                                {
+                                    "id": "panther",
+                                    "name": "Panther",
+                                    "description": "You have a Climb Speed equal to your Speed."
+                                },
+                                {
+                                    "id": "salmon",
+                                    "name": "Salmon",
+                                    "description": "You have a Swim Speed equal to your Speed."
+                                }
+                            ]
+                        }
+                    },
+                    "automation": {
+                        "effects": [
+                            {
+                                "type": "darkvision",
+                                "range": 60,
+                                "mode": "grant_or_increase",
+                                "requiresFeatureChoice": {
+                                    "featureId": "wild_heart_aspect_of_the_wilds",
+                                    "value": "owl"
+                                }
+                            },
+                            {
+                                "type": "movement_speed",
+                                "movementType": "climb",
+                                "mode": "equal_to_walking_speed",
+                                "requiresFeatureChoice": {
+                                    "featureId": "wild_heart_aspect_of_the_wilds",
+                                    "value": "panther"
+                                }
+                            },
+                            {
+                                "type": "movement_speed",
+                                "movementType": "swim",
+                                "mode": "equal_to_walking_speed",
+                                "requiresFeatureChoice": {
+                                    "featureId": "wild_heart_aspect_of_the_wilds",
+                                    "value": "salmon"
+                                }
+                            }
+                        ],
+                        "restChoiceChange": {
+                            "restType": "long",
+                            "count": 1,
+                            "description": "You can choose a different Aspect of the Wilds whenever you finish a Long Rest."
+                        }
                     }
                 }
             ],
@@ -110,6 +247,16 @@ BARBARIAN_SUBCLASSES = {
                         "spells": ["Commune with Nature"],
                         "casting_mode": "Ritual only",
                         "ability": "Wisdom"
+                    },
+                    "automation": {
+                        "effects": [
+                            {
+                                "type": "spell_grant",
+                                "spells": ["Commune with Nature"],
+                                "ability": "wisdom",
+                                "ritualOnly": True
+                            }
+                        ]
                     }
                 }
             ],
@@ -117,14 +264,48 @@ BARBARIAN_SUBCLASSES = {
                 {
                     "id": "wild_heart_power_of_the_wilds",
                     "name": "Power of the Wilds",
-                    "summary": "Gain an advanced animal spirit benefit whenever you activate your Rage.",
-                    "description": "Whenever you activate your Rage, you gain one of the following options of your choice. \n *Falcon*. While your Rage is active, you have a Fly Speed equal to your Speed if you aren't wearing any armor. \n *Lion*. While your Rage is active, any of your enemies within 5 feet of you have Disadvantage on attack rolls against targets other than you or another Barbarian who has this option active. \n *Ram*. While your Rage is active, you can cause a Large or smaller creature to have the Prone condition when you hit it with a melee attack.",
+                    "summary": "Choose a Falcon, Lion, or Ram Form whenever you activate your Rage.",
+                    "description": "Whenever you activate your Rage, choose one of the following Forms. \n *Falcon Form*. While your Rage is active, you have a Fly Speed equal to your Speed if you aren't wearing any armor. \n *Lion Form*. While your Rage is active, any of your enemies within 5 feet of you have Disadvantage on attack rolls against targets other than you or another Barbarian who has this option active. \n *Ram Form*. While your Rage is active, you can cause a Large or smaller creature to have the Prone condition when you hit it with a melee attack.",
                     "details": {
                         "options": {
-                            "Falcon": "Gain a Fly Speed equal to your Speed while unarmored.",
-                            "Lion": "Enemies within 5ft have Disadvantage vs targets other than you or another Wild Heart Barbarian.",
-                            "Ram": "Melee hits can knock Large or smaller creatures Prone."
+                            "Falcon Form": "Gain a Fly Speed equal to your Speed while unarmored.",
+                            "Lion Form": "Enemies within 5ft have Disadvantage vs targets other than you or another Wild Heart Barbarian.",
+                            "Ram Form": "Melee hits can knock Large or smaller creatures Prone."
                         }
+                    },
+                    "automation": {
+                        "effects": [
+                            {
+                                "type": "movement_speed",
+                                "movementType": "fly",
+                                "mode": "equal_to_walking_speed",
+                                "requiresActiveFeatures": ["barbarian_rage"],
+                                "requiresFeatureChoice": {
+                                    "featureId": "wild_heart_power_of_the_wilds",
+                                    "value": "Falcon Form"
+                                }
+                            },
+                            {
+                                "type": "combat_tag",
+                                "name": "Lion Form",
+                                "description": "While your Rage is active, enemies within 5 feet of you have Disadvantage on attack rolls against targets other than you or another Barbarian who has this form active.",
+                                "requiresActiveFeatures": ["barbarian_rage"],
+                                "requiresFeatureChoice": {
+                                    "featureId": "wild_heart_power_of_the_wilds",
+                                    "value": "Lion Form"
+                                }
+                            },
+                            {
+                                "type": "combat_tag",
+                                "name": "Ram Form",
+                                "description": "While your Rage is active, when you hit a Large or smaller creature with a melee attack, you can cause it to have the Prone condition.",
+                                "requiresActiveFeatures": ["barbarian_rage"],
+                                "requiresFeatureChoice": {
+                                    "featureId": "wild_heart_power_of_the_wilds",
+                                    "value": "Ram Form"
+                                }
+                            }
+                        ]
                     }
                 }
             ]
@@ -174,6 +355,21 @@ BARBARIAN_SUBCLASSES = {
                     "details": {
                         "reach_bonus": "+10ft (Heavy/Versatile weapons)",
                         "mastery_bonus": "Activate Push or Topple in addition to another property"
+                    },
+                    "automation": {
+                        "effects": [
+                            {
+                                "type": "weapon_attack_modifier",
+                                "attackType": "weapon",
+                                "requiresMelee": True,
+                                "weaponPropertiesAnyOf": ["Heavy", "Versatile"],
+                                "reachBonus": 10,
+                                "damageIndicator": {
+                                    "label": "BR",
+                                    "tooltip": "Remember when you hit a creature with this weapon, you can activate the Push or Topple mastery property in addition to another property."
+                                }
+                            }
+                        ]
                     }
                 }
             ],
@@ -205,13 +401,45 @@ BARBARIAN_SUBCLASSES = {
                 {
                     "id": "zealot_divine_fury",
                     "name": "Divine Fury",
-                    "summary": "First hit while Raging deals extra 1d6 + half level damage (Radiant/Necrotic).",
+                    "summary": "First hit on your turn while Raging deals extra 1d6 + half level damage (Radiant/Necrotic).",
                     "description": "You can channel divine power into your strikes. On each of your turns while your Rage is active, the first creature you hit with a weapon or an Unarmed Strike takes extra damage equal to 1d6 plus half your Barbarian level (round down). The extra damage is Necrotic or Radiant; you choose the type each time you deal the damage.",
                     "details": {
                         "damage_die": "1d6",
                         "modifier": "Barbarian Level / 2 (round down)",
-                        "damage_types": ["Radiant", "Necrotic"],
+                        "damage_types": ["Necrotic", "Radiant"],
+                        "damage_type_note": "The additional damage of Divine Fury can either be Necrotic or Radiant.",
                         "restriction": "Once per turn, while Raging"
+                    },
+                    "automation": {
+                        "effects": [
+                            {
+                                "type": "combat_tag",
+                                "name": "Divine Fury",
+                                "description": "First hit while Raging deals extra 1d6 + half your Barbarian level (rounded down) damage."
+                            },
+                            {
+                                "type": "damage_bonus",
+                                "dice": "1d6",
+                                "value": {
+                                    "3": 1,
+                                    "4-5": 2,
+                                    "6-7": 3,
+                                    "8-9": 4,
+                                    "10-11": 5,
+                                    "12-13": 6,
+                                    "14-15": 7,
+                                    "16-17": 8,
+                                    "18-19": 9,
+                                    "20": 10
+                                },
+                                "separateDamage": True,
+                                "requiresActiveFeatures": ["barbarian_rage"],
+                                "condition": {
+                                    "attackType": ["weapon", "unarmed"]
+                                },
+                                "label": "Divine Fury"
+                            }
+                        ]
                     }
                 },
                 {
@@ -222,15 +450,19 @@ BARBARIAN_SUBCLASSES = {
                     "details": {
                         "heal_die": "d12",
                         "pool_size": {
-                            "type": "level-based",
-                            "scaling": {
-                                "3-5": 4,
-                                "6-11": 5,
-                                "12-16": 6,
-                                "17-20": 7
-                            }
+                            "3-5": 4,
+                            "6-11": 5,
+                            "12-16": 6,
+                            "17-20": 7
                         },
-                        "recharge": "Long Rest"
+                        "recharge": "Long Rest",
+                        "recharge_note": "Regain all expended d12s when you finish a Long Rest."
+                    },
+                    "automation": {
+                        "activation": {
+                            "mode": "resource",
+                            "usesDetail": "pool_size"
+                        }
                     }
                 }
             ],
@@ -241,8 +473,15 @@ BARBARIAN_SUBCLASSES = {
                     "summary": "Once per Rage, reroll a failed save with a bonus equal to your Rage Bonus.",
                     "description": "Once per active Rage, if you fail a saving throw, you can reroll it with a bonus equal to your Rage Damage bonus, and you must use the new roll.",
                     "details": {
-                        "uses": "Once per active Rage",
                         "bonus": "Rage Damage bonus"
+                    },
+                    "automation": {
+                        "effects": [
+                            {
+                                "type": "widget_tag",
+                                "widget": "saving_throws"
+                            }
+                        ]
                     }
                 }
             ],
@@ -256,7 +495,9 @@ BARBARIAN_SUBCLASSES = {
                         "action": "Bonus Action",
                         "range": "60ft",
                         "targets": "Up to 10 other creatures",
-                        "recharge": "Long Rest or expend one Rage use"
+                        "uses": 1,
+                        "recharge": "Long Rest or expend one Rage use",
+                        "recharge_note": "Regains its use when you finish a Long Rest."
                     }
                 }
             ],
@@ -264,9 +505,12 @@ BARBARIAN_SUBCLASSES = {
                 {
                     "id": "zealot_rage_of_the_gods",
                     "name": "Rage Of The Gods",
-                    "summary": "Assume a divine warrior form (Fly/Hover, resistances); expend Rage as Reaction to prevent 0 HP.",
+                    "summary": "Assume a divine warrior form, gaining a Fly Speed equal to your Speed, Hovering, and Resistance to Necrotic, Psychic, and Radiant damage.",
                     "description": "When you activate your Rage, you can assume the form of a divine warrior. This form lasts for 1 minute or until you drop to 0 Hit Points. Once you use this feature, you can't do so again until you finish a Long Rest. While in this form, you gain the benefits below. \n *Flight*. You have a Fly Speed equal to your Speed and can hover. \n *Resistance*. You have Resistance to Necrotic, Psychic, and Radiant damage. \n *Revivification*. When a creature within 30 feet of you would drop to 0 Hit Points, you can take a Reaction to expend a use of your Rage to instead change the target's Hit Points to a number equal to your Barbarian level.",
                     "details": {
+                        "uses": 1,
+                        "recharge": "Long Rest",
+                        "recharge_note": "Rage of the Gods becomes available again when you finish a Long Rest.",
                         "form_benefits": {
                             "speed": "Fly Speed (equal to Speed), can Hover",
                             "resistance": ["Necrotic", "Psychic", "Radiant"],
@@ -276,9 +520,35 @@ BARBARIAN_SUBCLASSES = {
                             "action": "Reaction",
                             "range": "30ft",
                             "cost": "Expend one Rage use",
-                            "effect": "Target HP becomes equal to your Barbarian level instead of 0"
+                            "effect": "Target HP becomes equal to your Barbarian level instead of 0",
+                            "summary": "When a creature within 30 feet of you would drop to 0 Hit Points, expend one use of your Rage as a Reaction to make its Hit Points equal your Barbarian level instead."
                         },
-                        "recharge": "Long Rest"
+                    },
+                    "automation": {
+                        "activation": {
+                            "mode": "toggle",
+                            "activeMessage": "Rage of the Gods Form activated."
+                        },
+                        "effects": [
+                            {
+                                "type": "movement_speed",
+                                "movementType": "fly",
+                                "mode": "equal_to_walking_speed",
+                                "canHover": True,
+                                "activeOnly": True
+                            },
+                            {
+                                "type": "resistance",
+                                "damageTypes": ["Necrotic", "Psychic", "Radiant"],
+                                "activeOnly": True
+                            },
+                            {
+                                "type": "combat_action",
+                                "actionType": "Reaction",
+                                "name": "Rage of the Gods",
+                                "descriptionDetail": "death_prevention.summary"
+                            }
+                        ]
                     }
                 }
             ]

@@ -1,4 +1,5 @@
-import { useEffect, useState, useCallback, useMemo, useRef } from "react";
+import { Fragment, useEffect, useState, useCallback, useMemo, useRef } from "react";
+import { createPortal } from "react-dom";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
 import { Responsive, WidthProvider } from "react-grid-layout/legacy";
 import { useAuth } from "../context/AuthContext";
@@ -19,19 +20,36 @@ import { buildSpellAvailabilityQuery } from "../utils/spellAvailability";
 import { checkFeatPrerequisites } from "../utils/featPrerequisites";
 import {
     featureGrantsAdvantage,
+    resolveFeatureAbilityScoreTags,
+    resolveFeatureAbilityScores,
+    resolveFeatureGrantedSpells,
     resolveFeatureAdvantageSources,
+    resolveFeatureSkillProficiencyOptions,
+    resolveFeatureSkillProficiencies,
+    resolveFeatureExtraAttackCount,
     consumeFeatureRestChoiceChange,
     grantFeatureRestChoiceChanges,
     resolveFeatureActivation,
     resolveFeatureArmorClass,
     resolveFeatureDamageBonuses,
     resolveFeatureDefenses,
+    resolveFeatureCombatEffects,
+    resolveFeatureWidgetTags,
+    resolveFeatureWeaponAttackModifiers,
     resolveFeatureChoiceLimit,
+    resolveFeatureDarkvision,
+    resolveFeatureMovementSpeeds,
     resolveFeatureRestChoiceChange,
+    resolveFeatureSpeed,
     resolveScalingValue
 } from "./FeatureAutomation";
 
 const ResponsiveGridLayout = WidthProvider(Responsive);
+const RAGE_ACTIVATION_NOTIFICATION_DURATION = 8000;
+const RAGE_RECHARGEABLE_FEATURE_IDS = new Set([
+    "berserker_intimidating_presence",
+    "zealot_zealous_presence"
+]);
 
 // Helper functions and constants
 const calculateModifier = (score) => {
@@ -123,6 +141,18 @@ const normalizeDeathSaveCount = (value) => {
     return Number.isFinite(count)
         ? Math.min(3, Math.max(0, Math.floor(count)))
         : 0;
+};
+
+const getBrutalStrikeOptionGroups = (features) => {
+    const baseFeature = features.find(feature => feature.ruleId === "barbarian_brutal_strike");
+    const improvedFeature = features.find(
+        feature => feature.ruleId === "barbarian_improved_brutal_strike"
+    );
+
+    return [
+        { feature: baseFeature, options: Object.entries(baseFeature?.details?.options || {}) },
+        { feature: improvedFeature, options: Object.entries(improvedFeature?.details?.added_options || {}) }
+    ].filter(group => group.feature && group.options.length > 0);
 };
 
 const XP_THRESHOLDS = {
@@ -287,7 +317,14 @@ const processRichText = (text) => {
 /**
  * Calculates attack statistics for a weapon or unarmed strike.
  */
-const calculateAttack = (name, abilities, profBonus, features = [], level = 1, weaponRules = {}) => {
+const calculateAttack = (
+    name,
+    abilities,
+    profBonus,
+    features = [],
+    level = 1,
+    weaponRules = {}
+) => {
     const data = weaponRules[name] || { damage: "???", type: "Unknown", properties: [], reach: "5ft" };
     const strMod = calculateModifier(abilities.strength || 10);
     const dexMod = calculateModifier(abilities.dexterity || 10);
@@ -298,6 +335,36 @@ const calculateAttack = (name, abilities, profBonus, features = [], level = 1, w
 
     const isFinesse = data.properties.includes("Finesse");
     const isRanged = data.properties.includes("Ammunition") || data.properties.includes("Range");
+    const weaponAttackModifiers = resolveFeatureWeaponAttackModifiers(
+        features,
+        features.activeIds || [],
+        {
+            attackType: name === "Unarmed Strike" ? "unarmed" : "weapon",
+            isMelee: !isRanged,
+            weaponProperties: data.properties
+        }
+    );
+    const reachBonus = weaponAttackModifiers.reduce(
+        (total, modifier) => total + modifier.reachBonus,
+        0
+    );
+    const reachMatch = String(reach).match(/^(\d+(?:\.\d+)?)\s*ft$/i);
+    if (reachBonus && reachMatch) {
+        reach = `${Number(reachMatch[1]) + reachBonus}ft`;
+    }
+    const damageIndicators = weaponAttackModifiers
+        .map(modifier => modifier.damageIndicator)
+        .filter(indicator => indicator?.label && indicator?.tooltip);
+    const divineFuryFeature = features.find(
+        feature => feature.ruleId === "zealot_divine_fury"
+    );
+    if (divineFuryFeature) {
+        damageIndicators.push({
+            label: "DF",
+            tooltip: divineFuryFeature.details?.damage_type_note ||
+                "The additional damage of Divine Fury can either be Necrotic or Radiant."
+        });
+    }
 
     let usedStrForDamage = false;
 
@@ -353,18 +420,48 @@ const calculateAttack = (name, abilities, profBonus, features = [], level = 1, w
         },
         level
     );
-    damageMod += damageBonuses.reduce((total, bonus) => total + bonus.amount, 0);
-    damageBonuses.forEach(({ amount, label }) => {
-        notes += (notes ? ", " : "") + `(+${amount} ${label})`;
+    damageMod += damageBonuses
+        .filter(bonus => !bonus.separateDamage)
+        .reduce((total, bonus) => total + bonus.amount, 0);
+    const bonusDamageDice = damageBonuses
+        .filter(bonus => bonus.dice)
+        .map(({ dice, label, amount, separateDamage }) => ({
+            dice,
+            label,
+            amount,
+            separateDamage
+        }));
+    damageBonuses.forEach(({ amount, dice, label }) => {
+        const notation = [
+            amount !== 0 ? `+${amount}` : null,
+            dice
+        ].filter(Boolean).join(" + ");
+        if (notation) notes += (notes ? ", " : "") + `(${notation} ${label})`;
     });
+
+    const baseDamage = damageDie === "1"
+        ? 1 + damageMod
+        : `${damageDie} ${damageMod >= 0 ? "+" : ""}${damageMod}`;
+    const damageParts = [
+        { value: baseDamage },
+        ...bonusDamageDice.map(({ dice, label, amount, separateDamage }) => ({
+            value: separateDamage
+                ? `${dice}${amount ? ` + ${amount}` : ""}`
+                : dice,
+            source: label
+        }))
+    ];
+    const damage = damageParts.map(part => part.value).join(" + ");
 
     return {
         name,
         reach,
         toHit: toHitMod + profBonus,
-        damage: damageDie === "1" ? (1 + damageMod) : `${damageDie} ${damageMod >= 0 ? "+" : ""}${damageMod}`,
+        damage,
+        damageParts,
         type: data.type,
         notes,
+        damageIndicators,
         usedStrForDamage // Added for external checks if needed
     };
 };
@@ -661,7 +758,40 @@ const AttackRow = ({ attack, onToggle, isExpanded }) => {
                 <span className="attack-name">{attack.name}</span>
                 <span className="attack-reach">{attack.reach}</span>
                 <span className="attack-hit">+{attack.toHit}</span>
-                <span className="attack-damage">{attack.damage}</span>
+                <span className="attack-damage">
+                    <span className="attack-damage-values">
+                        {attack.damageParts
+                            ? attack.damageParts.map((part, index) => (
+                                <Fragment key={`${part.value}-${index}`}>
+                                    {index > 0 && " + "}
+                                    {part.source
+                                        ? (
+                                            <span
+                                                className="attack-damage-source"
+                                                title={`${part.value} from ${part.source}`}
+                                                aria-label={`${part.value} damage from ${part.source}`}
+                                                tabIndex={0}
+                                            >
+                                                {part.value}
+                                            </span>
+                                        )
+                                        : part.value}
+                                </Fragment>
+                            ))
+                            : attack.damage}
+                    </span>
+                    {attack.damageIndicators?.map(indicator => (
+                        <span
+                            key={indicator.label}
+                            className="attack-damage-indicator"
+                            data-tooltip={indicator.tooltip}
+                            aria-label={indicator.tooltip}
+                            tabIndex={0}
+                        >
+                            {indicator.label}
+                        </span>
+                    ))}
+                </span>
                 <span className="attack-type-icon" title={attack.type}>{attack.type[0]}</span>
             </div>
             {isExpanded && (
@@ -673,26 +803,117 @@ const AttackRow = ({ attack, onToggle, isExpanded }) => {
     );
 };
 
-const CombatWidget = ({ character, inventory, features, profBonus, weaponRules, activeFeatures, viewOnly }) => {
+const CombatWidget = ({
+    character, inventory, features, profBonus, weaponRules, activeFeatures, featureChoices,
+    onToggleFeature, onSetFeatureChoice, addAlert, viewOnly
+}) => {
     const [expandedAttack, setExpandedAttack] = useState(null);
+    const [brutalStrikeModalOpen, setBrutalStrikeModalOpen] = useState(false);
+    const [pendingBrutalStrikeOptions, setPendingBrutalStrikeOptions] = useState([]);
+    const [activeBrutalStrikeOptions, setActiveBrutalStrikeOptions] = useState([]);
+    const combatFeatureToggles = features
+        .map(feature => ({
+            feature,
+            activation: resolveFeatureActivation(feature, character.level)
+        }))
+        .filter(({ activation }) => activation.mode === "toggle" && activation.ui === "combat_actions");
+    const recklessAttackFeature = features.find(
+        feature => feature.ruleId === "barbarian_reckless_attack"
+    );
+    const brutalStrikeFeature = features.find(
+        feature => feature.ruleId === "barbarian_brutal_strike"
+    );
+    const brutalStrikeUpgradeFeature = features.find(
+        feature => feature.ruleId === "barbarian_brutal_strike_upgrade"
+    );
+    const brutalStrikeOptionGroups = getBrutalStrikeOptionGroups(features);
+    const brutalStrikeOptions = brutalStrikeOptionGroups.flatMap(({ feature, options }) =>
+        options.map(([optionId, option]) => ({ optionId, option, source: feature.name }))
+    );
+    const brutalStrikeOptionLimit = brutalStrikeUpgradeFeature ? 2 : 1;
+    const brutalStrikeSummary = brutalStrikeUpgradeFeature
+        ? brutalStrikeFeature?.summary
+            ?.replace(/1d10/g, brutalStrikeUpgradeFeature.details?.damage || "2d10")
+            .replace("an extra effect", "up to two extra effects")
+        : brutalStrikeFeature?.summary;
+    const isRecklessAttackActive = Boolean(
+        recklessAttackFeature && activeFeatures.includes(recklessAttackFeature.id)
+    );
+
+    useEffect(() => {
+        if (!isRecklessAttackActive) {
+            setActiveBrutalStrikeOptions([]);
+            setPendingBrutalStrikeOptions([]);
+            setBrutalStrikeModalOpen(false);
+        }
+    }, [isRecklessAttackActive]);
+
+    const extraAttackCount = resolveFeatureExtraAttackCount(features);
+    const extraAttackCountText = {
+        2: "two",
+        3: "three",
+        4: "four"
+    }[extraAttackCount] || extraAttackCount;
+    const extraAttackTooltip = extraAttackCount
+        ? `You can make ${extraAttackCountText} attacks when taking the Attack action on your turn.`
+        : null;
 
     const attacks = useMemo(() => {
         const list = [];
         const featuresWithActive = [...features];
-        featuresWithActive.activeIds = activeFeatures;
+        featuresWithActive.activeIds = activeBrutalStrikeOptions.length > 0 && isRecklessAttackActive
+            ? [...activeFeatures, brutalStrikeFeature?.id].filter(Boolean)
+            : activeFeatures;
 
         // 1. Always add Unarmed Strike
-        list.push(calculateAttack("Unarmed Strike", character.data.abilities, profBonus, featuresWithActive, character.level, weaponRules));
+        list.push(calculateAttack(
+            "Unarmed Strike",
+            character.data.abilities,
+            profBonus,
+            featuresWithActive,
+            character.level,
+            weaponRules
+        ));
 
         // 2. Add weapons from inventory
         inventory.forEach(item => {
             if (weaponRules[item.name]) {
-                list.push(calculateAttack(item.name, character.data.abilities, profBonus, featuresWithActive, character.level, weaponRules));
+                list.push(calculateAttack(
+                    item.name,
+                    character.data.abilities,
+                    profBonus,
+                    featuresWithActive,
+                    character.level,
+                    weaponRules
+                ));
             }
         });
         return list;
-    }, [character, inventory, features, profBonus, weaponRules, activeFeatures]);
+    }, [
+        character,
+        inventory,
+        features,
+        profBonus,
+        weaponRules,
+        activeFeatures,
+        activeBrutalStrikeOptions,
+        isRecklessAttackActive,
+        brutalStrikeFeature?.id
+    ]);
 
+    const featureCombatEffects = useMemo(
+        () => resolveFeatureCombatEffects(features, activeFeatures, featureChoices),
+        [features, activeFeatures, featureChoices]
+    );
+    const divineFuryFeature = features.find(
+        feature => feature.ruleId === "zealot_divine_fury"
+    );
+    const divineFuryCombatTag = divineFuryFeature
+        ? featureCombatEffects.find(effect =>
+            effect.type === "combat_tag" &&
+            effect.name === divineFuryFeature.name
+        )
+        : null;
     const combatActions = useMemo(() => {
         const grouped = { Action: [], "Bonus Action": [], Reaction: [] };
         features.forEach(f => {
@@ -701,11 +922,195 @@ const CombatWidget = ({ character, inventory, features, profBonus, weaponRules, 
             else if (actionText.includes("reaction")) grouped["Reaction"].push(f);
             else if (actionText.includes("action") && !actionText.includes("bonus action")) grouped["Action"].push(f);
         });
+        featureCombatEffects
+            .filter(effect => effect.type === "combat_action")
+            .forEach(effect => {
+                if (!grouped[effect.actionType]) grouped[effect.actionType] = [];
+                grouped[effect.actionType].push({
+                    id: effect.id,
+                    name: effect.name,
+                    summary: effect.description
+                });
+            });
         return grouped;
-    }, [features]);
+    }, [features, featureCombatEffects]);
 
     return (
         <div className="combat-actions-content">
+            {featureCombatEffects
+                .filter(effect => effect.type === "combat_tag" && effect !== divineFuryCombatTag)
+                .map(effect => (
+                    <div className="combat-form-tag" key={effect.id}>
+                        <span className="combat-form-tag-name">{effect.name}</span>
+                        <p>{effect.description}</p>
+                    </div>
+                ))}
+            {extraAttackTooltip && (
+                <span
+                    className="extra-attack-notice"
+                    title={extraAttackTooltip}
+                    aria-label={extraAttackTooltip}
+                    tabIndex={0}
+                >
+                    Extra Attack
+                </span>
+            )}
+            {combatFeatureToggles.map(({ feature, activation }) => {
+                const isActive = activeFeatures.includes(feature.id);
+                return (
+                    <div className="combat-feature-toggle" key={feature.id}>
+                        <button
+                            type="button"
+                            className={`combat-feature-toggle-button ${isActive ? "active" : ""}`}
+                            onClick={() => onToggleFeature(feature.id)}
+                            disabled={viewOnly}
+                            aria-pressed={isActive}
+                        >
+                            {isActive ? `Deactivate ${feature.name}` : `Activate ${feature.name}`}
+                        </button>
+                        {isActive && activation.activeMessage && (
+                            <p className="combat-feature-toggle-note">{activation.activeMessage}</p>
+                        )}
+                        {feature.ruleId === "barbarian_reckless_attack" && brutalStrikeFeature && (
+                            <button
+                                type="button"
+                                className={`combat-feature-toggle-button brutal-strike-button ${isRecklessAttackActive ? "active" : ""}`}
+                                disabled={viewOnly || !isRecklessAttackActive}
+                                onClick={() => {
+                                    setPendingBrutalStrikeOptions([]);
+                                    setBrutalStrikeModalOpen(true);
+                                }}
+                            >
+                                Brutal Strike
+                            </button>
+                        )}
+                    </div>
+                );
+            })}
+            {divineFuryCombatTag && (
+                <div className="combat-form-tag divine-fury-combat-tag">
+                    <span className="combat-form-tag-name">{divineFuryCombatTag.name}</span>
+                    <div className="divine-fury-control-row">
+                        <p>{divineFuryCombatTag.description}</p>
+                        <div
+                            className="divine-fury-type-buttons"
+                            role="group"
+                            aria-label="Divine Fury damage type"
+                        >
+                            {(divineFuryFeature.details?.damage_types || []).map(damageType => (
+                                <button
+                                    type="button"
+                                    key={damageType}
+                                    className={`divine-fury-type-button ${featureChoices[divineFuryFeature.id] === damageType ? "selected" : ""}`}
+                                    aria-pressed={featureChoices[divineFuryFeature.id] === damageType}
+                                    disabled={viewOnly}
+                                    onClick={() => onSetFeatureChoice(
+                                        divineFuryFeature.id,
+                                        featureChoices[divineFuryFeature.id] === damageType
+                                            ? null
+                                            : damageType
+                                    )}
+                                >
+                                    {damageType}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                </div>
+            )}
+            {brutalStrikeModalOpen && brutalStrikeFeature && createPortal(
+                <div className="choice-overlay-backdrop brutal-strike-overlay">
+                    <section
+                        className="choice-overlay-card brutal-strike-modal"
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby="brutal-strike-modal-title"
+                    >
+                        <div className="choice-overlay-header">
+                            <div className="header-titles">
+                                <h3 id="brutal-strike-modal-title">{brutalStrikeFeature.name}</h3>
+                            </div>
+                        </div>
+                        <div className="brutal-strike-modal-content">
+                            <p>{brutalStrikeSummary}</p>
+                            <p className="brutal-strike-prompt">
+                                {brutalStrikeUpgradeFeature
+                                    ? "Select up to two Brutal Strike options to activate."
+                                    : "Would you like to activate a Brutal Strike option?"}
+                            </p>
+                            <div className="brutal-strike-options" role="group" aria-label="Brutal Strike options">
+                                {brutalStrikeOptions.map(({ optionId, option, source }) => (
+                                    <label
+                                        key={optionId}
+                                        className={`brutal-strike-option ${pendingBrutalStrikeOptions.includes(optionId) ? "selected" : ""}`}
+                                    >
+                                        <input
+                                            type="checkbox"
+                                            value={optionId}
+                                            checked={pendingBrutalStrikeOptions.includes(optionId)}
+                                            disabled={
+                                                !pendingBrutalStrikeOptions.includes(optionId) &&
+                                                pendingBrutalStrikeOptions.length >= brutalStrikeOptionLimit
+                                            }
+                                            onChange={event => {
+                                                setPendingBrutalStrikeOptions(current => {
+                                                    if (event.target.checked) {
+                                                        return current.length < brutalStrikeOptionLimit
+                                                            ? [...current, optionId]
+                                                            : current;
+                                                    }
+                                                    return current.filter(selected => selected !== optionId);
+                                                });
+                                            }}
+                                        />
+                                        <span className="brutal-strike-option-copy">
+                                            <small className="brutal-strike-option-source">{source}</small>
+                                            <strong>{option.name}</strong>
+                                            <span>{processRichText(option.description)}</span>
+                                        </span>
+                                    </label>
+                                ))}
+                            </div>
+                        </div>
+                        <div className="brutal-strike-modal-actions">
+                            {pendingBrutalStrikeOptions.length > 0 && (
+                                <button
+                                    type="button"
+                                    className="save-choice-btn"
+                                    onClick={() => {
+                                        const selectedOptions = brutalStrikeOptions
+                                            .filter(({ optionId }) => pendingBrutalStrikeOptions.includes(optionId))
+                                            .map(({ option }) => option);
+                                        if (selectedOptions.length === 0) return;
+                                        setActiveBrutalStrikeOptions(
+                                            selectedOptions.map(option => option.name)
+                                        );
+                                        addAlert(
+                                            `${selectedOptions.map(option => option.name).join(" and ")} activated.`,
+                                            "success"
+                                        );
+                                        setBrutalStrikeModalOpen(false);
+                                        setPendingBrutalStrikeOptions([]);
+                                    }}
+                                >
+                                    Activate
+                                </button>
+                            )}
+                            <button
+                                type="button"
+                                className="brutal-strike-close-button"
+                                onClick={() => {
+                                    setBrutalStrikeModalOpen(false);
+                                    setPendingBrutalStrikeOptions([]);
+                                }}
+                            >
+                                Close
+                            </button>
+                        </div>
+                    </section>
+                </div>,
+                document.body
+            )}
             <section className="combat-section">
                 <h4>Attacks</h4>
                 <div className="attacks-table">
@@ -748,19 +1153,317 @@ const CombatWidget = ({ character, inventory, features, profBonus, weaponRules, 
 
 const RichFeature = ({
     feature, isExpanded, onToggle, level, isActive, onActivate, currentUses,
+    relentlessRageDc = 10,
+    persistentRageAvailable, onActivatePersistentRage,
+    isRageActive = false, onActivateRage,
+    featureUses = {}, onExtendTravelAlongTree, onConsumeTravelAlongTreeExtension,
+    rageCurrentUses = 0, rageMaximumUses = 0,
+    onActivateRageRechargeFeature, onRechargeRageRechargeFeature,
+    onActivateFanaticalFocus,
+    onActivateRageOfGodsReaction,
+    onActivateRageOfGods,
+    currentHp = 0, maxHp = 0, onUseWarriorOfGods,
     characterData, classRules, allClassRules, ruleOptions, featureChoices, onUpdateChoice, availableSpells,
     availableSpellsByClass, featureChoiceChangeTokens, onAcceptRestChoiceChange, onDismissRestChoiceChange,
-    viewOnly, isAuthorized, featureNotes, setFeatureNotes
+    availableFeatures = [], addAlert, viewOnly, isAuthorized, featureNotes, setFeatureNotes
 }) => {
     const [isSurgeTableOpen, setIsSurgeTableOpen] = useState(false);
+    const [rageFormModalOpen, setRageFormModalOpen] = useState(false);
+    const [pendingRageForm, setPendingRageForm] = useState(null);
+    const [pendingPowerWildForm, setPendingPowerWildForm] = useState(null);
+    const [warriorOfGodsModalOpen, setWarriorOfGodsModalOpen] = useState(false);
+    const [warriorOfGodsDiceToRoll, setWarriorOfGodsDiceToRoll] = useState(1);
+    const [warriorOfGodsRolls, setWarriorOfGodsRolls] = useState([]);
+    const [warriorOfGodsRolling, setWarriorOfGodsRolling] = useState(false);
+    const [warriorOfGodsSubmitting, setWarriorOfGodsSubmitting] = useState(false);
     const surgeTable = feature.details?.surge_table;
-    const visibleDetails = surgeTable
-        ? Object.fromEntries(Object.entries(feature.details).filter(([key]) => key !== "surge_table"))
+    const visibleDetails = feature.details
+        ? Object.fromEntries(Object.entries(feature.details).filter(
+            ([key]) => key !== "surge_table" && key !== "choice"
+        ))
         : feature.details;
     const activation = resolveFeatureActivation(feature, level);
+    const activationReminder = feature.automation?.activationReminder;
+    const activationReminderFeature = activationReminder
+        ? availableFeatures.find(candidate => candidate.ruleId === activationReminder.featureId)
+        : null;
+    const persistentRageRelatedFeature = feature.ruleId === "barbarian_rage"
+        ? availableFeatures.find(candidate => candidate.ruleId === "barbarian_persistent_rage")
+        : null;
+    const isRageFeature = feature.ruleId === "barbarian_rage";
+    const isRageOfGodsFeature = feature.ruleId === "zealot_rage_of_the_gods";
+    const rageOfGodsActivationDisabled =
+        isRageOfGodsFeature &&
+        !isActive &&
+        !isRageActive;
+    const rageOfGodsRelatedFeature = isRageFeature
+        ? availableFeatures.find(candidate => candidate.ruleId === "zealot_rage_of_the_gods")
+        : null;
+    const rageOfGodsAvailableUses = rageOfGodsRelatedFeature
+        ? Number(
+            featureUses[rageOfGodsRelatedFeature.id] ??
+            resolveFeatureActivation(rageOfGodsRelatedFeature, level).maxUses
+        )
+        : 0;
+    const isFanaticalFocusFeature = feature.ruleId === "zealot_fanatical_focus";
+    const fanaticalFocusUnavailable =
+        viewOnly ||
+        !isRageActive ||
+        Number(featureUses[feature.id] || 0) > 0;
+    const isRageOfWildsFeature = feature.ruleId === "wild_heart_rage_of_the_wilds";
+    const isAspectOfWildsFeature = feature.ruleId === "wild_heart_aspect_of_the_wilds";
+    const isTravelAlongTreeFeature = feature.ruleId === "world_tree_travel";
+    const powerOfWildsFeature = availableFeatures.find(
+        candidate => candidate.ruleId === "wild_heart_power_of_the_wilds"
+    );
+    const vitalityOfTreeFeature = isRageFeature
+        ? availableFeatures.find(candidate => candidate.ruleId === "world_tree_vitality")
+        : null;
+    const travelAlongTreeFeature = isRageFeature
+        ? availableFeatures.find(candidate => candidate.ruleId === "world_tree_travel")
+        : isTravelAlongTreeFeature
+            ? feature
+            : null;
+    const travelExtendedKey = travelAlongTreeFeature
+        ? `${travelAlongTreeFeature.id}_extended`
+        : null;
+    const travelExtendedNoticeKey = travelAlongTreeFeature
+        ? `${travelAlongTreeFeature.id}_extended_notice_pending`
+        : null;
+    const isTravelExtended = Boolean(travelExtendedKey && featureUses[travelExtendedKey]);
+    const hasPendingTravelExtensionNotice = Boolean(
+        travelExtendedNoticeKey && featureUses[travelExtendedNoticeKey]
+    );
+    const notifyRageActivation = () => {
+        if (activationReminderFeature) {
+            addAlert(
+                activationReminder.message,
+                "info",
+                RAGE_ACTIVATION_NOTIFICATION_DURATION
+            );
+        }
+        if (travelAlongTreeFeature) {
+            addAlert(
+                "While your Rage is active, you can activate Travel Along the Tree to teleport up to 60 feet as a Bonus Action.",
+                "info",
+                RAGE_ACTIVATION_NOTIFICATION_DURATION
+            );
+        }
+        if (rageOfGodsRelatedFeature && rageOfGodsAvailableUses > 0) {
+            addAlert(
+                "You can activate Rage of the Gods to become a divine being.",
+                "info",
+                RAGE_ACTIVATION_NOTIFICATION_DURATION,
+                [{
+                    label: "Activate",
+                    onClick: () => onActivateRageOfGods(rageOfGodsRelatedFeature.id)
+                }]
+            );
+        }
+    };
+    const renderTravelAlongTreeActions = () => (
+        <div className="travel-along-tree-actions">
+            <button
+                type="button"
+                className="activate-btn travel-along-tree-activate"
+                disabled={viewOnly || !isRageActive}
+                onClick={event => {
+                    event.stopPropagation();
+                    const showExtendedNotice = hasPendingTravelExtensionNotice &&
+                        onConsumeTravelAlongTreeExtension(travelAlongTreeFeature.id);
+                    addAlert(
+                        showExtendedNotice
+                            ? "Travel Along the Tree: you can teleport up to 150 feet to an unoccupied space you can see as a Bonus Action while Raging, bringing up to six other willing creatures within 10 feet of you. They arrive in unoccupied spaces within 10 feet of your destination."
+                            : "Travel Along the Tree: you can teleport up to 60 feet to an unoccupied space you can see as a Bonus Action while Raging.",
+                        "info"
+                    );
+                }}
+            >
+                Activate
+            </button>
+            <button
+                type="button"
+                className="activate-btn travel-along-tree-extend"
+                disabled={viewOnly || !isRageActive || isTravelExtended}
+                onClick={event => {
+                    event.stopPropagation();
+                    onExtendTravelAlongTree(travelAlongTreeFeature.id);
+                }}
+                title={isTravelExtended
+                    ? "Already used during this Rage."
+                    : "Use once during this Rage to extend the teleport."}
+            >
+                {isTravelExtended ? "Extended" : "Extend"}
+            </button>
+        </div>
+    );
+    const rageOfWildsFeature = isRageFeature
+        ? availableFeatures.find(candidate => candidate.ruleId === "wild_heart_rage_of_the_wilds")
+        : isRageOfWildsFeature
+            ? feature
+            : null;
+    const selectedRageForm = rageOfWildsFeature
+        ? featureChoices?.[rageOfWildsFeature.id]
+        : null;
+    const rageFormOptions = Object.entries(rageOfWildsFeature?.details?.options || {});
+    const selectedPowerWildForm = powerOfWildsFeature
+        ? featureChoices?.[powerOfWildsFeature.id]
+        : null;
+    const powerWildFormOptions = Object.entries(powerOfWildsFeature?.details?.options || {});
+    const brutalStrikeUpgradeFeature = feature.ruleId === "barbarian_brutal_strike"
+        ? availableFeatures.find(candidate => candidate.ruleId === "barbarian_brutal_strike_upgrade")
+        : null;
+    const upgradedBrutalStrikeDamage = brutalStrikeUpgradeFeature?.details?.damage || "2d10";
+    const featureSummary = brutalStrikeUpgradeFeature
+        ? feature.summary
+            ?.replace(/1d10/g, upgradedBrutalStrikeDamage)
+            .replace("an extra effect", "up to two extra effects")
+        : feature.summary;
+    const featureDescription = brutalStrikeUpgradeFeature
+        ? feature.description
+            ?.replace(/1d10/g, upgradedBrutalStrikeDamage)
+            .replace(
+                /one Brutal Strike effect of your choice/g,
+                "two different Brutal Strike effects of your choice"
+            )
+        : feature.description;
+    const displayDetails = brutalStrikeUpgradeFeature
+        ? {
+            ...visibleDetails,
+            damage: upgradedBrutalStrikeDamage
+        }
+        : visibleDetails;
     const maxUses = activation.maxUses;
     const hasUses = maxUses !== null;
-    const isActivatable = activation.mode === "toggle";
+    const isWarriorOfTheGods = feature.ruleId === "zealot_warrior_of_the_gods";
+    const warriorOfGodsMaxDice = isWarriorOfTheGods ? Number(maxUses) || 0 : 0;
+    const warriorOfGodsCurrentDice = Math.min(
+        warriorOfGodsMaxDice,
+        Math.max(0, Number(currentUses ?? warriorOfGodsMaxDice))
+    );
+    const warriorOfGodsDiceAvailable = Math.max(
+        0,
+        warriorOfGodsCurrentDice - warriorOfGodsRolls.length
+    );
+    const warriorOfGodsHealingTotal = warriorOfGodsRolls.reduce(
+        (total, roll) => total + roll,
+        0
+    );
+    const warriorOfGodsPreviewHp = Math.min(
+        maxHp,
+        currentHp + warriorOfGodsHealingTotal
+    );
+    const isRelentlessRage = feature.ruleId === "barbarian_relentless_rage";
+    const isPersistentRage = feature.ruleId === "barbarian_persistent_rage";
+    const isRageRechargeableFeature = RAGE_RECHARGEABLE_FEATURE_IDS.has(feature.ruleId);
+    const rageRechargeableFeatureAvailable = (currentUses ?? maxUses ?? 0) > 0;
+    const improvedBrutalStrikeGroup = feature.ruleId === "barbarian_brutal_strike"
+        ? getBrutalStrikeOptionGroups(availableFeatures).find(
+            group => group.feature.ruleId === "barbarian_improved_brutal_strike"
+        )
+        : null;
+    const isActivatable = activation.mode === "toggle" && activation.ui !== "combat_actions";
+    const handleFeatureActivation = async event => {
+        event.stopPropagation();
+        if (isRageOfGodsFeature && !isActive && !isRageActive) return;
+        if (
+            !isActive &&
+            isRageFeature &&
+            rageOfWildsFeature &&
+            rageFormOptions.length > 0 &&
+            (!powerOfWildsFeature || powerWildFormOptions.length > 0)
+        ) {
+            setPendingRageForm(null);
+            setPendingPowerWildForm(null);
+            setRageFormModalOpen(true);
+            return;
+        }
+        if (!isActive && isRageFeature && onActivateRage) {
+            const activated = await onActivateRage(feature.id);
+            if (activated === false) return;
+            notifyRageActivation();
+            return;
+        }
+
+        const activated = await onActivate(feature.id);
+        if (isActive || activated === false) return;
+        if (activation.activeMessage) {
+            addAlert(activation.activeMessage, "success");
+        }
+        if (activationReminderFeature) {
+            addAlert(activationReminder.message, "info");
+        }
+    };
+    const featureActivationDisabled = !isActive && (
+        (currentUses ?? maxUses ?? 0) <= 0 ||
+        rageOfGodsActivationDisabled
+    );
+    const renderFeatureActivationButton = () => (
+        <button
+            type="button"
+            className={`activate-btn ${isActive ? "active" : ""} ${featureActivationDisabled ? "disabled" : ""}`}
+            onClick={handleFeatureActivation}
+            disabled={featureActivationDisabled}
+            title={rageOfGodsActivationDisabled
+                ? "Activate Rage before activating Rage of the Gods."
+                : featureActivationDisabled
+                    ? "You have 0 uses for this feature. Check description to know how to gain them."
+                    : ""}
+        >
+            {isActive ? "Deactivate" : "Activate!"}
+        </button>
+    );
+
+    const rollWarriorOfGodsDice = async () => {
+        if (
+            !isWarriorOfTheGods ||
+            warriorOfGodsRolling ||
+            warriorOfGodsSubmitting ||
+            currentHp >= maxHp
+        ) return;
+
+        const diceCount = Math.min(
+            Math.floor(warriorOfGodsDiceToRoll),
+            warriorOfGodsDiceAvailable
+        );
+        if (diceCount <= 0) return;
+
+        setWarriorOfGodsRolling(true);
+        let healingTotal = warriorOfGodsHealingTotal;
+        for (let index = 0; index < diceCount; index += 1) {
+            if (currentHp + healingTotal >= maxHp) break;
+            const result = Math.floor(Math.random() * 12) + 1;
+            healingTotal += result;
+            setWarriorOfGodsRolls(previous => [...previous, result]);
+            if (currentHp + healingTotal < maxHp) {
+                await new Promise(resolve => setTimeout(resolve, 450));
+            }
+        }
+        setWarriorOfGodsRolling(false);
+    };
+
+    const closeWarriorOfGodsModal = () => {
+        if (warriorOfGodsRolling || warriorOfGodsSubmitting) return;
+        setWarriorOfGodsModalOpen(false);
+        setWarriorOfGodsRolls([]);
+        setWarriorOfGodsDiceToRoll(1);
+    };
+
+    const useWarriorOfGodsDice = async () => {
+        if (warriorOfGodsRolls.length === 0 || warriorOfGodsSubmitting) return;
+        setWarriorOfGodsSubmitting(true);
+        const used = await onUseWarriorOfGods(
+            feature.id,
+            warriorOfGodsRolls.length,
+            warriorOfGodsHealingTotal
+        );
+        setWarriorOfGodsSubmitting(false);
+        if (used) {
+            setWarriorOfGodsModalOpen(false);
+            setWarriorOfGodsRolls([]);
+            setWarriorOfGodsDiceToRoll(1);
+        }
+    };
 
     const rawChoice = featureChoices?.[feature.id];
     const currentChoices = Array.isArray(rawChoice) ? rawChoice : (rawChoice ? [rawChoice] : []);
@@ -790,9 +1493,12 @@ const RichFeature = ({
     const canChooseOptions = restChoiceChange
         ? hasChoices && currentChoices.length < choiceLimit && (!viewOnly || isAuthorized)
         : (!viewOnly && hasChoices);
+    const showAspectChoiceButton = isAspectOfWildsFeature && currentChoices.length > 0;
+    const aspectChoiceButtonEnabled = restChoiceChangeAvailable;
+    const showRestChoiceChangePrompt = restChoiceChangeAvailable && !isAspectOfWildsFeature;
 
     // Resolve the chosen options details
-    const chosenOptionsDetails = currentChoices.map(choice => {
+    const chosenOptionsDetails = isRageOfWildsFeature ? [] : currentChoices.map(choice => {
         const found = flatOptions.find(o => (typeof o === 'string' ? o : (o.id || o.name)) === choice);
         return found ? (typeof found === 'string' ? { name: found } : found) : { name: choice };
     });
@@ -805,10 +1511,17 @@ const RichFeature = ({
     );
 
     return (
-        <div className={`feature-card ${isExpanded ? "expanded" : "collapsed"} source-${feature.source || 'unknown'} ${isActive ? 'is-active' : ''} ${restChoiceChangeAvailable ? 'feature-choice-change-available' : ''}`}>
+        <div id={`feature-card-${feature.id}`} className={`feature-card ${isExpanded ? "expanded" : "collapsed"} source-${feature.source || 'unknown'} ${isActive ? 'is-active' : ''} ${restChoiceChangeAvailable ? 'feature-choice-change-available' : ''}`}>
             <div className="feature-title" onClick={() => onToggle(feature.id)}>
                 <div className="feature-title-left">
                     <span className="feature-name">{feature.name}</span>
+                    {((isRageFeature && isActive) || (isRageOfWildsFeature && isRageActive)) &&
+                        selectedRageForm && (
+                        <span className="feature-choice-badge rage-form-badge">{selectedRageForm}</span>
+                    )}
+                    {isRageFeature && isActive && selectedPowerWildForm && (
+                        <span className="feature-choice-badge rage-form-badge">{selectedPowerWildForm}</span>
+                    )}
                     {chosenOptionsDetails.map((opt, idx) => (
                         <span key={idx} className="feature-choice-badge">{opt.name}</span>
                     ))}
@@ -817,24 +1530,39 @@ const RichFeature = ({
                     )}
                     <span className="feature-source-tag">{feature.source}</span>
                     {isActive && <span className="active-tag">ACTIVE</span>}
+                    {isRageOfWildsFeature && isRageActive && <span className="active-tag">ACTIVE</span>}
                 </div>
                 <div className="feature-title-right">
-                    {canChooseOptions && (
+                    {(canChooseOptions || showAspectChoiceButton) && (
                         <button
-                            className={`feature-choice-btn ${feature.type === 'subclass_choice' && currentChoices.length > 0 ? 'locked' : ''}`}
+                            type="button"
+                            className={`feature-choice-btn ${feature.type === 'subclass_choice' && currentChoices.length > 0 ? 'locked' : ''} ${showAspectChoiceButton && !aspectChoiceButtonEnabled ? 'disabled' : ''}`}
+                            disabled={showAspectChoiceButton && !aspectChoiceButtonEnabled}
                             onClick={(e) => {
                                 e.stopPropagation();
-                                onUpdateChoice(feature, options, {
-                                    appendOnlyChoices: Boolean(restChoiceChange && currentChoices.length > 0)
-                                });
+                                if (restChoiceChangeAvailable) {
+                                    onAcceptRestChoiceChange(feature, options);
+                                } else {
+                                    onUpdateChoice(feature, options, {
+                                        appendOnlyChoices: Boolean(restChoiceChange && currentChoices.length > 0)
+                                    });
+                                }
                             }}
                         >
                             {feature.type === 'subclass_choice' && currentChoices.length > 0
                                 ? 'Locked'
-                                : (currentChoices.length > 0 ? (currentChoices.length < choiceLimit ? 'Complete' : 'Change') : 'Choose')}
+                                : isAspectOfWildsFeature
+                                    ? 'Choose'
+                                    : (currentChoices.length > 0 ? (currentChoices.length < choiceLimit ? 'Complete' : 'Change') : 'Choose')}
                         </button>
                     )}
-                    {hasUses && (
+                    {isWarriorOfTheGods ? (
+                        <span className="feature-uses">
+                            {warriorOfGodsCurrentDice}d12 / {warriorOfGodsMaxDice}d12
+                        </span>
+                    ) : isRelentlessRage ? (
+                        <span className="feature-uses">CON Save: DC {relentlessRageDc}</span>
+                    ) : hasUses && (
                         <span className="feature-uses">
                             Uses: {currentUses !== undefined ? currentUses : maxUses} / {maxUses}
                         </span>
@@ -844,7 +1572,7 @@ const RichFeature = ({
                     </span>
                 </div>
             </div>
-            {restChoiceChangeAvailable && (
+            {showRestChoiceChangePrompt && (
                 <div className="feature-choice-change-prompt">
                     <p>{restChoiceChange.description}</p>
                     <div className="feature-choice-change-actions">
@@ -873,21 +1601,99 @@ const RichFeature = ({
             {isExpanded && (
                 <div className="feature-body">
                     {!viewOnly && isActivatable && (
+                        isRageOfGodsFeature ? (
+                            <div className="rage-of-the-gods-actions">
+                                {renderFeatureActivationButton()}
+                                <button
+                                    type="button"
+                                    className={`rage-of-the-gods-reaction ${!isActive || rageCurrentUses <= 0 ? "disabled" : ""}`}
+                                    disabled={!isActive || rageCurrentUses <= 0}
+                                    onClick={event => {
+                                        event.stopPropagation();
+                                        onActivateRageOfGodsReaction(feature.id);
+                                    }}
+                                    title="Expend one Rage use to activate this Reaction."
+                                >
+                                    Activate Reaction ({rageCurrentUses}/{rageMaximumUses})
+                                </button>
+                            </div>
+                        ) : renderFeatureActivationButton()
+                    )}
+                    {isPersistentRage && (
                         <button
-                            className={`activate-btn ${isActive ? 'active' : ''} ${hasUses && currentUses === 0 ? 'disabled' : ''}`}
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                onActivate(feature.id);
+                            type="button"
+                            className={`activate-btn persistent-rage-feature-activate ${persistentRageAvailable ? "" : "disabled"}`}
+                            disabled={viewOnly || !persistentRageAvailable}
+                            onClick={event => {
+                                event.stopPropagation();
+                                onActivatePersistentRage();
                             }}
-                            disabled={!isActive && (currentUses ?? maxUses ?? 0) <= 0}
-                            title={!isActive && (currentUses ?? 0) <= 0
-                                ? "You have 0 uses for this feature. Check description to know how to gain them."
-                                : ""}
+                            title={persistentRageAvailable
+                                ? "Regain all expended Rage uses. Once per Long Rest."
+                                : "Available when Rage uses are missing and Persistent Rage has not been used since your last Long Rest."}
                         >
-                            {isActive ? "Deactive" : "Activate!"}
+                            Activate
                         </button>
                     )}
-                    {feature.summary && <p className="feature-summary"><strong>Summary:</strong> {processRichText(feature.summary)}</p>}
+                    {isRageRechargeableFeature && (
+                        <div className="rage-recharge-feature-actions">
+                            <button
+                                type="button"
+                                className={`activate-btn rage-recharge-feature-activate ${rageRechargeableFeatureAvailable ? "" : "disabled"}`}
+                                disabled={viewOnly || !rageRechargeableFeatureAvailable}
+                                onClick={event => {
+                                    event.stopPropagation();
+                                    onActivateRageRechargeFeature(feature.id);
+                                }}
+                            >
+                                {rageRechargeableFeatureAvailable ? "Activate" : "Unavailable"}
+                            </button>
+                            <button
+                                type="button"
+                                className="rage-recharge-feature-recharge"
+                                disabled={viewOnly || rageRechargeableFeatureAvailable || rageCurrentUses <= 0}
+                                onClick={event => {
+                                    event.stopPropagation();
+                                    onRechargeRageRechargeFeature(feature.id);
+                                }}
+                                title={rageRechargeableFeatureAvailable
+                                    ? `${feature.name} is already available.`
+                                    : `Spend one Rage use to recharge ${feature.name}. Rage uses: ${rageCurrentUses}/${rageMaximumUses}.`}
+                            >
+                                Recharge using Rages ({rageCurrentUses}/{rageMaximumUses})
+                            </button>
+                        </div>
+                    )}
+                    {isTravelAlongTreeFeature && renderTravelAlongTreeActions()}
+                    {isWarriorOfTheGods && (
+                        <button
+                            type="button"
+                            className="activate-btn warrior-of-the-gods-activate"
+                            disabled={viewOnly || warriorOfGodsCurrentDice <= 0}
+                            onClick={event => {
+                                event.stopPropagation();
+                                setWarriorOfGodsDiceToRoll(1);
+                                setWarriorOfGodsRolls([]);
+                                setWarriorOfGodsModalOpen(true);
+                            }}
+                        >
+                            Activate
+                        </button>
+                    )}
+                    {isFanaticalFocusFeature && (
+                        <button
+                            type="button"
+                            className={`activate-btn fanatical-focus-feature-activate ${fanaticalFocusUnavailable ? "disabled" : ""}`}
+                            disabled={fanaticalFocusUnavailable}
+                            onClick={event => {
+                                event.stopPropagation();
+                                onActivateFanaticalFocus(feature.id);
+                            }}
+                        >
+                            Activate
+                        </button>
+                    )}
+                    {featureSummary && <p className="feature-summary"><strong>Summary:</strong> {processRichText(featureSummary)}</p>}
                     {feature.prerequisite && (() => {
                         const warning = checkFeatPrerequisites(
                             feature.prerequisite, characterData, level, classRules, allClassRules, ruleOptions
@@ -911,12 +1717,108 @@ const RichFeature = ({
                             ))}
                         </div>
                     )}
-                    {feature.description && (
+                    {featureDescription && (
                         <div className="feature-description">
-                            {feature.description.split('\n').map((para, i) => (
-                                <p key={i}>{processRichText(para)}</p>
+                            {featureDescription.split('\n').map((para, i) => (
+                                <p
+                                    key={i}
+                                    className={
+                                        isRageOfWildsFeature &&
+                                        selectedRageForm &&
+                                        para.startsWith(`*${selectedRageForm}*`)
+                                            ? "rage-wilds-selected-form"
+                                            : undefined
+                                    }
+                                >
+                                    {processRichText(para)}
+                                </p>
                             ))}
                         </div>
+                    )}
+                    {improvedBrutalStrikeGroup && (
+                        <section className="improved-brutal-strike-options">
+                            <h4>Additional options from {improvedBrutalStrikeGroup.feature.name}</h4>
+                            <ul>
+                                {improvedBrutalStrikeGroup.options.map(([optionId, option]) => (
+                                    <li key={optionId}>
+                                        <strong>{option.name}.</strong> {processRichText(option.description)}
+                                    </li>
+                                ))}
+                            </ul>
+                        </section>
+                    )}
+                    {isRageFeature && rageOfWildsFeature && (
+                        <section className="related-feature-reminder rage-wilds-feature-note">
+                            <strong>{rageOfWildsFeature.name}</strong>
+                            <p>{rageOfWildsFeature.summary}</p>
+                            <ul>
+                                {rageFormOptions.map(([form, effect]) => (
+                                    <li
+                                        key={form}
+                                        className={selectedRageForm === form ? "rage-wilds-selected-form" : ""}
+                                    >
+                                        <strong>{form}.</strong> {processRichText(effect)}
+                                    </li>
+                                ))}
+                            </ul>
+                        </section>
+                    )}
+                    {isRageFeature && powerOfWildsFeature && (
+                        <section className="related-feature-reminder rage-wilds-feature-note power-wilds-feature-note">
+                            <strong>{powerOfWildsFeature.name}</strong>
+                            <p>{powerOfWildsFeature.summary}</p>
+                            <ul>
+                                {powerWildFormOptions.map(([form, effect]) => (
+                                    <li
+                                        key={form}
+                                        className={selectedPowerWildForm === form ? "rage-wilds-selected-form" : ""}
+                                    >
+                                        <strong>{form}.</strong> {processRichText(effect)}
+                                    </li>
+                                ))}
+                            </ul>
+                        </section>
+                    )}
+                    {isRageFeature && vitalityOfTreeFeature && (
+                        <section className="related-feature-reminder">
+                            <strong>{vitalityOfTreeFeature.name}</strong>
+                            <p>{vitalityOfTreeFeature.summary}</p>
+                        </section>
+                    )}
+                    {isRageFeature && travelAlongTreeFeature && (
+                        <section className="related-feature-reminder travel-along-tree-reminder">
+                            <strong>{travelAlongTreeFeature.name}</strong>
+                            <p>{travelAlongTreeFeature.summary}</p>
+                            {renderTravelAlongTreeActions()}
+                        </section>
+                    )}
+                    {brutalStrikeUpgradeFeature && (
+                        <section className="related-feature-reminder">
+                            <strong>{brutalStrikeUpgradeFeature.name}</strong>
+                            <p>
+                                Your Brutal Strike damage increases to {upgradedBrutalStrikeDamage}, and you can apply two different options from the feature to the same target simultaneously.
+                            </p>
+                        </section>
+                    )}
+                    {activationReminderFeature && (
+                        <section className="related-feature-reminder">
+                            <strong>{activationReminderFeature.name}</strong>
+                            <p>{activationReminderFeature.description}</p>
+                        </section>
+                    )}
+                    {persistentRageRelatedFeature && (
+                        <section className="related-feature-reminder">
+                            <strong>{persistentRageRelatedFeature.name}</strong>
+                            <p>
+                                Your Rage lasts for 10 minutes without needing to be refreshed. It ends early only if you have the Unconscious condition instead of the Incapacitated condition, or if you don Heavy armor.
+                            </p>
+                        </section>
+                    )}
+                    {isRageFeature && rageOfGodsRelatedFeature && (
+                        <section className="related-feature-reminder">
+                            <strong>{rageOfGodsRelatedFeature.name}</strong>
+                            <p>{rageOfGodsRelatedFeature.summary}</p>
+                        </section>
                     )}
                     {surgeTable && (
                         <div className="wild-magic-surge-table-section">
@@ -1026,10 +1928,10 @@ const RichFeature = ({
                         </div>
                     )}
 
-                    {visibleDetails && Object.keys(visibleDetails).length > 0 && (
+                    {displayDetails && Object.keys(displayDetails).length > 0 && (
                         <div className="feature-details">
                             <ValueRenderer
-                                value={visibleDetails}
+                                value={displayDetails}
                                 level={level}
                                 themeRole="view_only"
                                 selectedTableRowValue={selectedSpeciesVariant}
@@ -1063,6 +1965,212 @@ const RichFeature = ({
                         </textarea>
                     </div>
                 </div>
+            )}
+            {rageFormModalOpen && rageOfWildsFeature && createPortal(
+                <div
+                    className="choice-overlay-backdrop rage-wilds-overlay"
+                    onClick={() => setRageFormModalOpen(false)}
+                >
+                    <section
+                        className="choice-overlay-card rage-wilds-modal"
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby="rage-forms-modal-title"
+                        onClick={event => event.stopPropagation()}
+                    >
+                        <div className="choice-overlay-header">
+                            <h3 id="rage-forms-modal-title">Choose Your Rage Forms</h3>
+                        </div>
+                        <div className="choice-options-container rage-wilds-modal-content">
+                            <p>You just activated Rage. Choose one form from each feature to activate.</p>
+                            <div className="rage-wilds-form-groups">
+                                <section className="rage-wilds-form-group">
+                                    <h4>{rageOfWildsFeature.name}</h4>
+                                    {rageFormOptions.map(([form, effect]) => (
+                                        <button
+                                            key={form}
+                                            type="button"
+                                            className={`choice-option-card rage-wilds-form-option ${pendingRageForm === form ? "selected" : ""}`}
+                                            aria-pressed={pendingRageForm === form}
+                                            onClick={() => setPendingRageForm(form)}
+                                        >
+                                            <span className="option-name">{form}</span>
+                                            <span className="option-desc">{processRichText(effect)}</span>
+                                        </button>
+                                    ))}
+                                </section>
+                                {powerOfWildsFeature && (
+                                    <section className="rage-wilds-form-group">
+                                        <h4>{powerOfWildsFeature.name}</h4>
+                                        {powerWildFormOptions.map(([form, effect]) => (
+                                            <button
+                                                key={form}
+                                                type="button"
+                                                className={`choice-option-card rage-wilds-form-option ${pendingPowerWildForm === form ? "selected" : ""}`}
+                                                aria-pressed={pendingPowerWildForm === form}
+                                                onClick={() => setPendingPowerWildForm(form)}
+                                            >
+                                                <span className="option-name">{form}</span>
+                                                <span className="option-desc">{processRichText(effect)}</span>
+                                            </button>
+                                        ))}
+                                    </section>
+                                )}
+                            </div>
+                        </div>
+                        <div className="rage-wilds-modal-actions">
+                            <button
+                                type="button"
+                                className="rage-wilds-back-button"
+                                onClick={() => {
+                                    setPendingRageForm(null);
+                                    setPendingPowerWildForm(null);
+                                    setRageFormModalOpen(false);
+                                }}
+                            >
+                                Back
+                            </button>
+                            <button
+                                type="button"
+                                className="save-choice-btn"
+                                disabled={!pendingRageForm || (powerOfWildsFeature && !pendingPowerWildForm)}
+                                onClick={async () => {
+                                    if (
+                                        !pendingRageForm ||
+                                        !rageOfWildsFeature ||
+                                        (powerOfWildsFeature && !pendingPowerWildForm)
+                                    ) return;
+                                    const activated = await onActivateRage(
+                                        feature.id,
+                                        rageOfWildsFeature.id,
+                                        pendingRageForm,
+                                        powerOfWildsFeature?.id,
+                                        pendingPowerWildForm
+                                    );
+                                    if (activated === false) return;
+                                    notifyRageActivation();
+                                    setRageFormModalOpen(false);
+                                    setPendingRageForm(null);
+                                    setPendingPowerWildForm(null);
+                                }}
+                            >
+                                Activate
+                            </button>
+                        </div>
+                    </section>
+                </div>,
+                document.body
+            )}
+            {warriorOfGodsModalOpen && isWarriorOfTheGods && createPortal(
+                <div className="choice-overlay-backdrop warrior-of-gods-overlay">
+                    <section
+                        className="choice-overlay-card warrior-of-gods-modal"
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby="warrior-of-gods-modal-title"
+                    >
+                        <div className="choice-overlay-header">
+                            <h3 id="warrior-of-gods-modal-title">{feature.name}</h3>
+                        </div>
+                        <div className="warrior-of-gods-modal-content">
+                            <p>{processRichText(feature.description)}</p>
+                            <div className="warrior-of-gods-hp-preview">
+                                <span>
+                                    HP after use: <strong>{warriorOfGodsPreviewHp} / {maxHp}</strong>
+                                </span>
+                                <span>
+                                    Recovering {warriorOfGodsPreviewHp - currentHp} HP
+                                </span>
+                            </div>
+                            <div className="warrior-of-gods-pool-status">
+                                Available pool: {warriorOfGodsCurrentDice}d12 / {warriorOfGodsMaxDice}d12
+                                {warriorOfGodsRolls.length > 0 &&
+                                    ` (${warriorOfGodsDiceAvailable}d12 remaining to roll)`}
+                            </div>
+                            {currentHp >= maxHp ? (
+                                <p className="warrior-of-gods-no-healing">
+                                    You are already at maximum HP.
+                                </p>
+                            ) : warriorOfGodsDiceAvailable > 0 && (
+                                <div className="warrior-of-gods-roll-controls">
+                                    <label htmlFor={`warrior-dice-count-${feature.id}`}>
+                                        Number of d12s to roll
+                                    </label>
+                                    <input
+                                        id={`warrior-dice-count-${feature.id}`}
+                                        type="number"
+                                        min="1"
+                                        max={warriorOfGodsDiceAvailable}
+                                        value={Math.min(warriorOfGodsDiceToRoll, warriorOfGodsDiceAvailable)}
+                                        disabled={warriorOfGodsRolling || warriorOfGodsSubmitting}
+                                        onChange={event => {
+                                            const selected = Number.parseInt(event.target.value, 10);
+                                            setWarriorOfGodsDiceToRoll(
+                                                Number.isFinite(selected)
+                                                    ? Math.max(1, Math.min(warriorOfGodsDiceAvailable, selected))
+                                                    : 1
+                                            );
+                                        }}
+                                    />
+                                    <button
+                                        type="button"
+                                        className="warrior-of-gods-roll-button"
+                                        onClick={rollWarriorOfGodsDice}
+                                        disabled={
+                                            warriorOfGodsRolling ||
+                                            warriorOfGodsSubmitting ||
+                                            warriorOfGodsDiceAvailable <= 0 ||
+                                            warriorOfGodsPreviewHp >= maxHp
+                                        }
+                                    >
+                                        {warriorOfGodsRolling ? "Rolling..." : "Roll d12s"}
+                                    </button>
+                                </div>
+                            )}
+                            {warriorOfGodsRolls.length > 0 && (
+                                <div className="warrior-of-gods-roll-results" aria-live="polite">
+                                    <strong>Individual rolls</strong>
+                                    <div>
+                                        {warriorOfGodsRolls.map((roll, index) => (
+                                            <span key={`${index}-${roll}`}>
+                                                d12 #{index + 1}: {roll}
+                                            </span>
+                                        ))}
+                                    </div>
+                                    <strong>Total rolled: {warriorOfGodsHealingTotal}</strong>
+                                </div>
+                            )}
+                            {warriorOfGodsPreviewHp >= maxHp && currentHp < maxHp && (
+                                <p className="warrior-of-gods-max-hp-note">
+                                    Rolling stopped because you reached maximum HP.
+                                </p>
+                            )}
+                        </div>
+                        <div className="warrior-of-gods-modal-actions">
+                            <button
+                                type="button"
+                                className="brutal-strike-close-button"
+                                disabled={warriorOfGodsRolling || warriorOfGodsSubmitting}
+                                onClick={closeWarriorOfGodsModal}
+                            >
+                                Back
+                            </button>
+                            <button
+                                type="button"
+                                className="save-choice-btn"
+                                disabled={
+                                    warriorOfGodsRolls.length === 0 ||
+                                    warriorOfGodsRolling ||
+                                    warriorOfGodsSubmitting
+                                }
+                                onClick={useWarriorOfGodsDice}
+                            >
+                                {warriorOfGodsSubmitting ? "Using..." : "Use"}
+                            </button>
+                        </div>
+                    </section>
+                </div>,
+                document.body
             )}
         </div>
     );
@@ -1198,9 +2306,15 @@ const resolveOptionsForFeature = (feature, characterData, classRules, allClassRu
 
     // 1. Static Options from Details or details.choice
     // Note: Skip fast-path for subclasses so they can be prettified below
+    const skillProficiencyOptions = resolveFeatureSkillProficiencyOptions(
+        feature,
+        classRules,
+        allClassRules,
+        characterData
+    );
+    if (skillProficiencyOptions !== null) return skillProficiencyOptions;
     if (details.choice?.options && !id.toLowerCase().includes('subclass')) return details.choice.options;
     if (details.expertise_choice_options) return details.expertise_choice_options;
-    if (details.skills_affected) return details.skills_affected;
 
     // 2. Global Rule Options
     if (id.toLowerCase().includes('weapon_mastery')) {
@@ -1331,6 +2445,7 @@ const FeatureChoiceOverlay = ({
     // Logic to check if choice is already made (locked)
     const isLocked = isSubclassChoice && currentChoice && currentChoice !== "";
     const isSingleReplacement = replaceSingleChoice && !isSubclassChoice;
+    const restChoiceChange = resolveFeatureRestChoiceChange(feature, "long");
 
     // Initialize temp choices from currentChoice
     useEffect(() => {
@@ -1498,6 +2613,9 @@ const FeatureChoiceOverlay = ({
                                     ? `Add choices (${tempChoices.length - initialChoiceCount}/${limit - initialChoiceCount})`
                                     : `Select ${isMulti ? `up to ${limit}` : 'one'} (${tempChoices.length}/${limit})`}
                         </span>
+                        {restChoiceChange?.description && (
+                            <p className="choice-rest-change-note">{restChoiceChange.description}</p>
+                        )}
                         {isSubclassChoice && !isLocked && (
                             <p className="subclass-warning" style={{ color: '#ff4444', fontWeight: 'bold', marginTop: '5px', fontSize: '0.85rem' }}>
                                 Warning: This choice cannot be changed later.
@@ -1513,7 +2631,11 @@ const FeatureChoiceOverlay = ({
                 </div>
                 {isSingleReplacement && (
                     <div className="choice-replacement-selector">
-                        <p>Choose one mastery to replace:</p>
+                        <p>
+                            {feature.ruleId === "wild_heart_aspect_of_the_wilds"
+                                ? "Choose your new Aspect:"
+                                : "Choose one mastery to replace:"}
+                        </p>
                         <div className="choice-replacement-options">
                             {tempChoices.map((choice, index) => {
                                 const selectedOption = flatOptions.find(option =>
@@ -1669,7 +2791,16 @@ const SpellCard = ({
                         className="cast-wrapper"
                         onClick={(e) => e.stopPropagation()}
                     >
-                        {spell.isUnpreparedRitual ? (
+                        {spell.ritualOnly && (
+                            <span
+                                className="ritual-only-indicator"
+                                title="This spell can only be cast as a Ritual for this class."
+                                aria-label="Ritual-only spell"
+                            >
+                                R
+                            </span>
+                        )}
+                        {spell.isUnpreparedRitual || spell.ritualOnly ? (
                             <button
                                 className="cast-spell-btn ritual-btn"
                                 style={{ background: 'linear-gradient(135deg, #7b1fa2, #4a148c)', color: '#fff' }}
@@ -1801,6 +2932,24 @@ const getSpellcastingClasses = (character, allClassRules) => {
                     break;
                 }
             }
+            if (!rules) {
+                const grantedSpellFeature = Object.entries(subclassFeatures)
+                    .filter(([level]) => Number(level) <= Number(classEntry.level))
+                    .flatMap(([, features]) => features)
+                    .find(feature =>
+                        (feature.automation?.effects || []).some(effect => effect.type === "spell_grant") ||
+                        (Array.isArray(feature.details?.spells) && feature.details?.ability)
+                    );
+                const spellGrant = grantedSpellFeature?.automation?.effects?.find(
+                    effect => effect.type === "spell_grant"
+                );
+                if (grantedSpellFeature) {
+                    rules = {
+                        ability: spellGrant?.ability || grantedSpellFeature.details?.ability || "intelligence"
+                    };
+                    source = "Subclass";
+                }
+            }
         }
 
         if (!rules && classData.spellcasting) {
@@ -1855,6 +3004,7 @@ const SpellcastingWidget = ({
     character,
     availableSpells,
     availableSpellsByClass,
+    featureGrantedSpells,
     isLayoutLocked,
     currentProficiencyBonus,
     onOpenOverlay,
@@ -1932,6 +3082,23 @@ const SpellcastingWidget = ({
             flattenedSelectedSpells.push({ name: spellName, sourceClass: className });
         });
     });
+    (featureGrantedSpells || []).forEach(grantedSpell => {
+        const existingSpell = flattenedSelectedSpells.find(spell =>
+            spell.name === grantedSpell.name &&
+            spell.sourceClass === grantedSpell.className
+        );
+        if (existingSpell) {
+            existingSpell.ritualOnly = grantedSpell.ritualOnly;
+            existingSpell.featureGranted = true;
+        } else {
+            flattenedSelectedSpells.push({
+                name: grantedSpell.name,
+                sourceClass: grantedSpell.className,
+                ritualOnly: grantedSpell.ritualOnly,
+                featureGranted: true
+            });
+        }
+    });
 
     return (
         <div className="spellcasting-content">
@@ -1975,49 +3142,65 @@ const SpellcastingWidget = ({
                 )}
             </div>
 
-            <div className="spell-limits-summary" style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
-                {scClasses.map(c => {
-                    const isSelected = (activeClassName === c.className);
-                    const selectedList = migratedSpells[c.className] || [];
-                    const classSpells = availableSpellsByClass?.[c.className] || {};
-                    const cantripsCount = selectedList.filter(name => {
-                        for (const lvl in classSpells) {
-                            if (classSpells[lvl].some(s => s.name === name && lvl === "0")) return true;
-                        }
-                        return false;
-                    }).length;
-                    const preparedCount = selectedList.length - cantripsCount;
-                    const limitC = resolveScalingValue(c.rules?.cantrips_known, c.level) || 0;
-                    const limitP = resolveScalingValue(c.rules?.spells_prepared, c.level) || 0;
-                    return (
-                        <button
-                            type="button"
-                            key={c.className}
-                            className={`spell-stat-box spell-class-selector-btn ${isSelected ? 'active' : ''}`}
-                            onClick={() => setSelectedStatClass(c.className)}
-                            title={`Click to view ${c.className.charAt(0).toUpperCase() + c.className.slice(1)} spellcasting stats`}
-                            style={{
-                                padding: '6px 14px',
-                                cursor: 'pointer',
-                                color: isSelected ? '#ffffff' : '#e0e0e0',
-                                background: isSelected ? 'rgba(255, 215, 0, 0.2)' : 'rgba(255, 255, 255, 0.08)',
-                                border: isSelected ? '1px solid var(--accent)' : '1px solid rgba(255, 255, 255, 0.2)',
-                                borderRadius: '6px',
-                                textAlign: 'left',
-                                transition: 'all 0.2s ease',
-                                outline: 'none'
-                            }}
-                        >
-                            <span className="spell-stat-label" style={{ marginBottom: '2px', display: 'block', color: isSelected ? '#ffd700' : '#e0e0e0', fontWeight: 'bold' }}>
-                                {c.className.charAt(0).toUpperCase() + c.className.slice(1)} {scClasses.length > 1 && isSelected ? '★' : ''}
-                            </span>
-                            <span style={{ fontSize: '0.85em', color: isSelected ? '#ffffff' : '#b0b0b0', opacity: 0.95 }}>
-                                C: {cantripsCount}/{limitC} | P: {preparedCount}/{limitP}
-                            </span>
-                        </button>
-                    );
-                })}
-            </div>
+            {scClasses.length > 1 && (
+                <div
+                    className="spell-limits-summary"
+                    role="group"
+                    aria-label="Spellcasting class selection"
+                    style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}
+                >
+                    {scClasses.map(c => {
+                        const isSelected = (activeClassName === c.className);
+                        const classGrantedSpellNames = (featureGrantedSpells || [])
+                            .filter(spell => spell.className === c.className)
+                            .map(spell => spell.name);
+                        const selectedList = [
+                            ...new Set([
+                                ...(migratedSpells[c.className] || []),
+                                ...classGrantedSpellNames
+                            ])
+                        ];
+                        const classSpells = availableSpellsByClass?.[c.className] || {};
+                        const cantripsCount = selectedList.filter(name => {
+                            for (const lvl in classSpells) {
+                                if (classSpells[lvl].some(s => s.name === name && lvl === "0")) return true;
+                            }
+                            return false;
+                        }).length;
+                        const preparedCount = selectedList.length - cantripsCount;
+                        const limitC = resolveScalingValue(c.rules?.cantrips_known, c.level) || 0;
+                        const limitP = resolveScalingValue(c.rules?.spells_prepared, c.level) || 0;
+                        return (
+                            <button
+                                type="button"
+                                key={c.className}
+                                className={`spell-stat-box spell-class-selector-btn ${isSelected ? 'active' : ''}`}
+                                onClick={() => setSelectedStatClass(c.className)}
+                                aria-pressed={isSelected}
+                                title={`Click to view ${c.className.charAt(0).toUpperCase() + c.className.slice(1)} spellcasting stats`}
+                                style={{
+                                    padding: '6px 14px',
+                                    cursor: 'pointer',
+                                    color: isSelected ? '#ffffff' : '#e0e0e0',
+                                    background: isSelected ? 'rgba(255, 215, 0, 0.2)' : 'rgba(255, 255, 255, 0.08)',
+                                    border: isSelected ? '1px solid var(--accent)' : '1px solid rgba(255, 255, 255, 0.2)',
+                                    borderRadius: '6px',
+                                    textAlign: 'left',
+                                    transition: 'all 0.2s ease',
+                                    outline: 'none'
+                                }}
+                            >
+                                <span className="spell-stat-label" style={{ marginBottom: '2px', display: 'block', color: isSelected ? '#ffd700' : '#e0e0e0', fontWeight: 'bold' }}>
+                                    {c.className.charAt(0).toUpperCase() + c.className.slice(1)} {isSelected ? '★' : ''}
+                                </span>
+                                <span style={{ fontSize: '0.85em', color: isSelected ? '#ffffff' : '#b0b0b0', opacity: 0.95 }}>
+                                    C: {cantripsCount}/{limitC} | P: {preparedCount}/{limitP}
+                                </span>
+                            </button>
+                        );
+                    })}
+                </div>
+            )}
 
             <div className="spell-stats-row">
                 <div className="spell-stat-box">
@@ -2032,7 +3215,9 @@ const SpellcastingWidget = ({
                 </div>
                 <div className="spell-stat-box">
                     <span className="spell-stat-label">Attack Bonus</span>
-                    <span className="spell-stat-val">+{attackBonus}</span>
+                    <span className="spell-stat-val">
+                        {attackBonus > 0 ? `+${attackBonus}` : attackBonus}
+                    </span>
                 </div>
             </div>
 
@@ -2082,7 +3267,7 @@ const SpellcastingWidget = ({
                         spellsAtLevel.some(s => s.name === fs.name)
                     ).map(fs => {
                         const spellData = spellsAtLevel.find(s => s.name === fs.name);
-                        return { ...spellData, sourceClass: fs.sourceClass };
+                        return { ...spellData, ...fs, sourceClass: fs.sourceClass };
                     });
 
                     let combinedAtLevel = [...selectedAtLevel];
@@ -2160,7 +3345,8 @@ const SpellOverlay = ({
     spellcastingRules,
     spellSlotsRules,
     onToggleSpell,
-    allClassRules
+    allClassRules,
+    featureGrantedSpells = []
 }) => {
     const [spellSearchTerm, setSpellSearchTerm] = useState("");
     const [activeSpellClass, setActiveSpellClass] = useState(null);
@@ -2181,6 +3367,11 @@ const SpellOverlay = ({
     const migratedSpells = migrateSpellsData(character.data.spells, scClasses);
     const activeClassData = scClasses.find(c => c.className === activeSpellClass);
     const activeAvailableSpells = availableSpellsByClass[activeSpellClass] || {};
+    const grantedSpellNames = new Set(
+        featureGrantedSpells
+            .filter(spell => spell.className === activeSpellClass)
+            .map(spell => spell.name)
+    );
 
     // Total spells selected across all classes
     let totalCantripsCount = 0;
@@ -2203,7 +3394,12 @@ const SpellOverlay = ({
     const activeRules = activeClassData?.rules || spellcastingRules;
     const activeLevel = activeClassData?.level || character.level;
 
-    const selectedSpellsActive = migratedSpells[activeSpellClass] || [];
+    const selectedSpellsActive = [
+        ...new Set([
+            ...(migratedSpells[activeSpellClass] || []),
+            ...grantedSpellNames
+        ])
+    ];
     const wizardSpellbookActive = migratedSpells.wizard_spellbook || [];
 
     const progression = activeRules?.progression;
@@ -2356,7 +3552,11 @@ const SpellOverlay = ({
 
                 <div className="spell-overlay-list">
                     {Object.keys(activeAvailableSpells).map(level => {
-                        if (parseInt(level) > maxSpellLevelForClass && level !== "0") return null;
+                        if (
+                            parseInt(level) > maxSpellLevelForClass &&
+                            level !== "0" &&
+                            !activeAvailableSpells[level].some(spell => grantedSpellNames.has(spell.name))
+                        ) return null;
 
                         const term = spellSearchTerm.toLowerCase();
                         let spellsAtLevel = activeAvailableSpells[level].filter(s =>
@@ -2394,10 +3594,26 @@ const SpellOverlay = ({
                                             isSelectedActive = selectedSpellsActive.includes(spell.name);
                                             canSelect = isSelectedActive || (isCantrip ? !cantripsAtLimit : !spellsAtLimit);
                                         }
+                                        const isFeatureGrantedSpell = grantedSpellNames.has(spell.name);
+                                        if (isFeatureGrantedSpell) {
+                                            isSelectedActive = true;
+                                            canSelect = false;
+                                        }
 
                                         const isPreparedInWizard = (migratedSpells.wizard || []).includes(spell.name);
                                         const isInSpellbookWizard = (migratedSpells.wizard_spellbook || []).includes(spell.name);
-                                        const selectedInClasses = Object.keys(migratedSpells).filter(cls => cls !== 'wizard_spellbook' && Array.isArray(migratedSpells[cls]) && migratedSpells[cls].includes(spell.name));
+                                        const selectedInClasses = [
+                                            ...new Set([
+                                                ...Object.keys(migratedSpells).filter(cls =>
+                                                    cls !== 'wizard_spellbook' &&
+                                                    Array.isArray(migratedSpells[cls]) &&
+                                                    migratedSpells[cls].includes(spell.name)
+                                                ),
+                                                ...(featureGrantedSpells || [])
+                                                    .filter(grantedSpell => grantedSpell.name === spell.name)
+                                                    .map(grantedSpell => grantedSpell.className)
+                                            ])
+                                        ];
 
                                         return (
                                             <div
@@ -2579,9 +3795,16 @@ function CharacterSheet() {
     const [speciesRules, setSpeciesRules] = useState(null);
     const [backgroundRules, setBackgroundRules] = useState(null);
     const [featureUses, setFeatureUses] = useState({}); // ID -> current uses
+    const travelAlongTreeExtendedRef = useRef({});
+    const travelAlongTreeExtensionNoticeConsumedRef = useRef({});
+    const warriorOfGodsMaximumRef = useRef({});
     const [weaponRules, setWeaponRules] = useState({});
     const [armorRules, setArmorRules] = useState({});
     const [activeFeatures, setActiveFeatures] = useState([]); // Array of IDs
+    const activeFeaturesRef = useRef(activeFeatures);
+    const featureUsesRef = useRef(featureUses);
+    activeFeaturesRef.current = activeFeatures;
+    featureUsesRef.current = featureUses;
     const [spellSlotsRules, setSpellSlotsRules] = useState(null);
     const [availableSpells, setAvailableSpells] = useState(null);
     const [availableSpellsByClass, setAvailableSpellsByClass] = useState(null);
@@ -2640,10 +3863,25 @@ function CharacterSheet() {
     const [temporaryHpInput, setTemporaryHpInput] = useState("0");
     const [showHpHint, setShowHpHint] = useState(false);
     const [deathSaves, setDeathSaves] = useState({ successes: 0, failures: 0 });
+    const [relentlessRageDc, setRelentlessRageDc] = useState(10);
+    const [relentlessRageCheckDc, setRelentlessRageCheckDc] = useState(10);
+    const [showRelentlessRagePrompt, setShowRelentlessRagePrompt] = useState(false);
+    const [showRelentlessRageCheck, setShowRelentlessRageCheck] = useState(false);
+    const [relentlessRagePromptHandled, setRelentlessRagePromptHandled] = useState(false);
+    const [showPersistentRagePrompt, setShowPersistentRagePrompt] = useState(false);
+    const [showAspectRestNotification, setShowAspectRestNotification] = useState(false);
     const [baseMaxHp, setBaseMaxHp] = useState(0);
     const [effectiveMaxHp, setEffectiveMaxHp] = useState(0);
     const hpInputRef = useRef(null);
     const deathSaveSaveQueueRef = useRef(Promise.resolve());
+    const temporaryHpCommitRef = useRef(null);
+
+    useEffect(() => {
+        setShowRelentlessRagePrompt(false);
+        setShowRelentlessRageCheck(false);
+        setRelentlessRagePromptHandled(false);
+        setShowPersistentRagePrompt(false);
+    }, [id]);
 
     useEffect(() => {
         setCurrentHpInput(String(currentHp));
@@ -2755,6 +3993,14 @@ function CharacterSheet() {
             setFeatureChoiceChangeTokens(data.data.featureChoiceChangeTokens || {});
             setFeatureNotes(data.data.featureNotes || {});
             setSpellSlotsCurrent(data.data.spell_slots_current || {});
+            const savedRelentlessRageDc = Number(data.data.relentlessRageDc);
+            setRelentlessRageDc(
+                Number.isInteger(savedRelentlessRageDc) &&
+                savedRelentlessRageDc >= 10 &&
+                (savedRelentlessRageDc - 10) % 5 === 0
+                    ? savedRelentlessRageDc
+                    : 10
+            );
             setCharacterLoaded(true);
 
             // Initialize HP
@@ -3163,7 +4409,7 @@ function CharacterSheet() {
         if (isRestChoiceChange) {
             updatePayload.featureChoiceChangeTokens = nextTokens;
             if (!await saveCharacter(updatePayload)) {
-                addAlert("Could not save this mastery change. Please try again.", "error");
+                addAlert("Could not save this choice change. Please try again.", "error");
                 return false;
             }
             setFeatureChoices(next);
@@ -3395,7 +4641,7 @@ function CharacterSheet() {
         const hasRequirement = requiredAbilities.some(ability => {
             const abilityKey = ability.toLowerCase();
 
-            const score = character?.data?.abilities?.[abilityKey] || 0;
+            const score = featureAdjustedAbilities[abilityKey] || 0;
 
             return score >= 13;
         });
@@ -3547,26 +4793,47 @@ function CharacterSheet() {
         setCurrentHp(val);
     };
 
-    const updateTemporaryHp = (value) => {
+    const updateTemporaryHp = async (value) => {
         const val = normalizeTemporaryHp(value);
+        if (!await saveCharacter({ temp_hp: val })) {
+            addAlert("Could not save Temporary Hit Points. Please try again.", "error");
+            return false;
+        }
         setTemporaryHp(val);
         setTemporaryHpInput(String(val));
-        saveCharacter({ temp_hp: val });
+        return val;
     };
 
     const commitTemporaryHpInput = () => {
+        const input = temporaryHpInput;
+        if (temporaryHpCommitRef.current?.input === input) {
+            return temporaryHpCommitRef.current.promise;
+        }
+
         let result;
         try {
-            result = evaluateArithmeticExpression(temporaryHpInput);
+            result = evaluateArithmeticExpression(input);
             if (!Number.isFinite(result)) {
                 throw new Error("Temporary hit points must be a finite number");
             }
         } catch {
             addAlert("Enter a valid temporary HP calculation using numbers and +, -, *, or /.", "warning");
-            return;
+            return null;
         }
 
-        updateTemporaryHp(result);
+        const normalizedValue = normalizeTemporaryHp(result);
+        if (normalizedValue === temporaryHp) {
+            setTemporaryHpInput(String(normalizedValue));
+            return normalizedValue;
+        }
+
+        const promise = updateTemporaryHp(normalizedValue).finally(() => {
+            if (temporaryHpCommitRef.current?.promise === promise) {
+                temporaryHpCommitRef.current = null;
+            }
+        });
+        temporaryHpCommitRef.current = { input, promise };
+        return promise;
     };
 
     const updateDeathSave = (saveType) => {
@@ -3641,9 +4908,31 @@ function CharacterSheet() {
         const loadingId = addAlert(`Processing ${restType.charAt(0).toUpperCase() + restType.slice(1)} Rest...`, "loading", 0);
         try {
             const endpoint = restType === 'long' ? 'long' : 'short';
+            const featuresEndingOnLongRest = new Set(
+                availableFeatures
+                    .filter(feature =>
+                        feature.ruleId === "barbarian_rage" ||
+                        feature.ruleId === "zealot_rage_of_the_gods"
+                    )
+                    .map(feature => feature.id)
+            );
             const requestData = restType === "long"
                 ? {
                     ...restData,
+                    activeFeatures: activeFeatures.filter(
+                        featureId => !featuresEndingOnLongRest.has(featureId)
+                    ),
+                    rechargedFeatures: [
+                        ...new Map([
+                            ...(Array.isArray(restData.rechargedFeatures) ? restData.rechargedFeatures : []),
+                            ...availableFeatures
+                                .filter(feature => feature.ruleId === "berserker_intimidating_presence")
+                                .map(feature => ({ id: feature.id }))
+                        ].map(feature => [
+                            typeof feature === "string" ? feature : feature.id,
+                            feature
+                        ])).values()
+                    ],
                     featureChoiceChangeTokens: grantFeatureRestChoiceChanges(
                         availableFeatures,
                         "long",
@@ -3685,6 +4974,32 @@ function CharacterSheet() {
             }
 
             await fetchData(); // Sync all independent state variables (HP, Hit Dice, etc)
+            if (restType === "long") {
+                setTemporaryHp(0);
+                setTemporaryHpInput("0");
+            }
+            if (
+                restType === "long" &&
+                availableFeatures.some(feature =>
+                    feature.ruleId === "wild_heart_aspect_of_the_wilds" &&
+                    (Array.isArray(featureChoices[feature.id])
+                        ? featureChoices[feature.id].length > 0
+                        : Boolean(featureChoices[feature.id]))
+                )
+            ) {
+                setShowAspectRestNotification(true);
+            }
+            if (hasRelentlessRage) {
+                setRelentlessRageDc(10);
+                setRelentlessRageCheckDc(10);
+                setCharacter(prev => prev ? {
+                    ...prev,
+                    data: { ...prev.data, relentlessRageDc: 10 }
+                } : prev);
+                if (!await saveCharacter({ relentlessRageDc: 10 })) {
+                    addAlert("Could not save the Relentless Rage DC reset.", "error");
+                }
+            }
             updateAlert(loadingId, `${restType.charAt(0).toUpperCase() + restType.slice(1)} Rest complete!`, "success", 5000);
         } catch (err) {
             updateAlert(loadingId, err.message, "error", 5000);
@@ -3696,6 +5011,40 @@ function CharacterSheet() {
     const getArmorRulesForItem = (item) => (
         armorRules[item?.name] || armorRules[item?.base_item] || null
     );
+
+    const scrollToAspectOfTheWilds = () => {
+        setShowAspectRestNotification(false);
+        setFeatureFilter("All");
+        const featuresWidget = document.getElementById("features-widget");
+        if (!featuresWidget) {
+            addAlert("Could not locate the Features widget.", "warning");
+            return;
+        }
+
+        featuresWidget.scrollIntoView({ behavior: "smooth", block: "start" });
+        window.requestAnimationFrame(() => {
+            window.requestAnimationFrame(() => {
+                const feature = availableFeatures.find(
+                    candidate => candidate.ruleId === "wild_heart_aspect_of_the_wilds"
+                );
+                const scrollContainer = featuresWidget.querySelector(".features-container");
+                const featureCard = feature
+                    ? document.getElementById(`feature-card-${feature.id}`)
+                    : null;
+                if (!scrollContainer || !featureCard) {
+                    addAlert("Could not locate Aspect of the Wilds in the Features widget.", "warning");
+                    return;
+                }
+
+                const cardTop = featureCard.getBoundingClientRect().top;
+                const containerTop = scrollContainer.getBoundingClientRect().top;
+                scrollContainer.scrollTo({
+                    top: scrollContainer.scrollTop + cardTop - containerTop,
+                    behavior: "smooth"
+                });
+            });
+        });
+    };
 
     const toggleEquip = (targetItem) => {
         setInventoryItems(prev => {
@@ -4269,6 +5618,7 @@ function CharacterSheet() {
                     allFeatures.push(...rules.features[lvl].map(f => ({
                         ...f,
                         id: `${classId}_${f.id}_${lvl}`,
+                        ruleId: f.id,
                         source: `Class: ${rules.name}`,
                         level: lvl,
                         classId: classId,
@@ -4296,6 +5646,7 @@ function CharacterSheet() {
                     allFeatures.push(
                         ...subclassInfo.features[lvl].map(f => ({
                             ...f,
+                            ruleId: f.id,
                             source: `Subclass: ${subclassInfo.name}`,
                             level: lvl,
                             classId: classId,
@@ -4403,15 +5754,470 @@ function CharacterSheet() {
         return allFeatures;
     }, [allClassRules, character, speciesRules, backgroundRules, ruleOptions]);
 
+    useEffect(() => {
+        const warriorFeature = availableFeatures.find(
+            feature => feature.ruleId === "zealot_warrior_of_the_gods"
+        );
+        if (!warriorFeature) return;
+
+        const maximum = resolveFeatureActivation(
+            warriorFeature,
+            character?.level
+        ).maxUses;
+        if (!Number.isInteger(maximum) || maximum < 1) return;
+
+        const resourceKey = `${character?.id}:${warriorFeature.id}`;
+        const previousMaximum = warriorOfGodsMaximumRef.current[resourceKey];
+        warriorOfGodsMaximumRef.current[resourceKey] = maximum;
+        if (previousMaximum === undefined || previousMaximum === maximum) return;
+
+        setFeatureUses(previousUses => {
+            const current = Number(previousUses[warriorFeature.id] ?? previousMaximum);
+            const next = maximum > previousMaximum
+                ? Math.min(maximum, current + maximum - previousMaximum)
+                : Math.min(maximum, current);
+            if (previousUses[warriorFeature.id] === next) return previousUses;
+            return {
+                ...previousUses,
+                [warriorFeature.id]: next
+            };
+        });
+    }, [availableFeatures, character?.id, character?.level]);
+
+    const rageCoreFeature = availableFeatures.find(
+        feature => feature.ruleId === "barbarian_rage"
+    );
+    const isRageActive = Boolean(rageCoreFeature && activeFeatures.includes(rageCoreFeature.id));
+    const activateFanaticalFocus = featureId => {
+        const feature = availableFeatures.find(candidate => candidate.id === featureId);
+        if (
+            viewOnly ||
+            feature?.ruleId !== "zealot_fanatical_focus" ||
+            !isRageActive ||
+            Number(featureUses[featureId] || 0) > 0
+        ) {
+            return;
+        }
+
+        setFeatureUses(previous => {
+            if (Number(previous[featureId] || 0) > 0) return previous;
+            return {
+                ...previous,
+                [featureId]: 1
+            };
+        });
+        addAlert("Fanatical Focus has been activated.", "success");
+    };
+    const useWarriorOfGods = async (featureId, diceSpent, rolledHealing) => {
+        const warriorFeature = availableFeatures.find(feature => feature.id === featureId);
+        const maximum = resolveFeatureActivation(
+            warriorFeature,
+            character?.level
+        ).maxUses;
+        const currentDice = Number(featureUses[featureId] ?? maximum);
+        const diceToSpend = Number(diceSpent);
+        const healing = Number(rolledHealing);
+        const missingHp = Math.max(0, effectiveMaxHp - currentHp);
+
+        if (
+            viewOnly ||
+            warriorFeature?.ruleId !== "zealot_warrior_of_the_gods" ||
+            !Number.isInteger(maximum) ||
+            !Number.isInteger(currentDice) ||
+            !Number.isInteger(diceToSpend) ||
+            diceToSpend < 1 ||
+            diceToSpend > currentDice ||
+            !Number.isFinite(healing) ||
+            healing <= 0 ||
+            missingHp <= 0
+        ) {
+            addAlert("Warrior of the Gods could not be used with the current pool or HP.", "error");
+            return false;
+        }
+
+        const hpRecovered = Math.min(missingHp, Math.floor(healing));
+        const updatedFeatureUses = {
+            ...featureUses,
+            [featureId]: currentDice - diceToSpend
+        };
+        const updatedHp = currentHp + hpRecovered;
+        if (!await saveCharacter({
+            hp_current: updatedHp,
+            featureUses: updatedFeatureUses
+        })) {
+            addAlert("Could not save Warrior of the Gods. No HP or pool dice were spent.", "error");
+            return false;
+        }
+
+        setCurrentHp(updatedHp);
+        setFeatureUses(updatedFeatureUses);
+        addAlert(
+            `You recovered ${hpRecovered} Hit Points using Warrior of the Gods.`,
+            "success"
+        );
+        return true;
+    };
+
+    const activateRageWithForm = async (
+        rageFeatureId,
+        wildFeatureId,
+        form,
+        powerFeatureId,
+        powerForm
+    ) => {
+        const rageFeature = availableFeatures.find(feature => feature.id === rageFeatureId);
+        const rageMaximum = resolveFeatureActivation(
+            rageFeature,
+            character?.level
+        ).maxUses;
+        const rageAvailable = Number(featureUses[rageFeatureId] ?? rageMaximum);
+        if (
+            rageFeature?.ruleId !== "barbarian_rage" ||
+            !Number.isFinite(rageMaximum) ||
+            rageAvailable <= 0
+        ) {
+            return false;
+        }
+
+        const committedTemporaryHp = await commitTemporaryHpInput();
+        if (committedTemporaryHp === null || committedTemporaryHp === false) return false;
+
+        if (wildFeatureId) {
+            const wildFeature = availableFeatures.find(feature => feature.id === wildFeatureId);
+            if (!wildFeature || !form) return false;
+            const nextChoices = {
+                ...featureChoices,
+                [wildFeatureId]: form
+            };
+            if (powerFeatureId) {
+                const powerFeature = availableFeatures.find(feature => feature.id === powerFeatureId);
+                if (!powerFeature || !powerForm) return false;
+                nextChoices[powerFeatureId] = powerForm;
+            }
+            if (!await saveCharacter({ featureChoices: nextChoices })) {
+                addAlert(
+                    "Could not save the selected Rage forms. Please try again.",
+                    "error",
+                    RAGE_ACTIVATION_NOTIFICATION_DURATION
+                );
+                return false;
+            }
+            setFeatureChoices(nextChoices);
+        }
+
+        const travelAlongTreeFeature = availableFeatures.find(
+            feature => feature.ruleId === "world_tree_travel"
+        );
+        if (travelAlongTreeFeature) {
+            travelAlongTreeExtendedRef.current[travelAlongTreeFeature.id] = false;
+            travelAlongTreeExtensionNoticeConsumedRef.current[travelAlongTreeFeature.id] = false;
+            setFeatureUses(previous => ({
+                ...previous,
+                [`${travelAlongTreeFeature.id}_extended`]: 0,
+                [`${travelAlongTreeFeature.id}_extended_notice_pending`]: 0
+            }));
+        }
+        const fanaticalFocusFeature = availableFeatures.find(
+            feature => feature.ruleId === "zealot_fanatical_focus"
+        );
+        if (fanaticalFocusFeature) {
+            setFeatureUses(previous => ({
+                ...previous,
+                [fanaticalFocusFeature.id]: 0
+            }));
+        }
+
+        toggleFeatureActive(rageFeatureId);
+
+        const vitalityFeature = availableFeatures.find(
+            feature => feature.ruleId === "world_tree_vitality"
+        );
+        if (!vitalityFeature) return true;
+
+        const barbarianLevel = Number(
+            vitalityFeature.currentClassLevel ??
+            character?.data?.class_levels?.find(
+                classEntry => classEntry.class_name?.toLowerCase() === "barbarian"
+            )?.level
+        );
+        if (!Number.isInteger(barbarianLevel) || barbarianLevel < 1) {
+            addAlert(
+                "Rage was activated, but your Barbarian level could not be determined for Vitality of the Tree.",
+                "error",
+                RAGE_ACTIVATION_NOTIFICATION_DURATION
+            );
+            return true;
+        }
+
+        if (barbarianLevel > committedTemporaryHp) {
+            if (!await saveCharacter({ temp_hp: barbarianLevel })) {
+                addAlert(
+                    "Rage was activated, but Vitality of the Tree Temporary Hit Points could not be saved.",
+                    "error",
+                    RAGE_ACTIVATION_NOTIFICATION_DURATION
+                );
+                return true;
+            }
+            setTemporaryHp(barbarianLevel);
+            setTemporaryHpInput(String(barbarianLevel));
+        }
+
+        addAlert(
+            `Vitality of the Tree has been activated, you gained ${barbarianLevel} Temporary Hit Points. Remember to activate the bonus effect at the start of your turns!`,
+            "success",
+            RAGE_ACTIVATION_NOTIFICATION_DURATION
+        );
+        return true;
+    };
+
+    const extendTravelAlongTree = featureId => {
+        const feature = availableFeatures.find(candidate => candidate.id === featureId);
+        const useKey = `${featureId}_extended`;
+        if (
+            !isRageActive ||
+            feature?.ruleId !== "world_tree_travel" ||
+            Number(featureUses[useKey] || 0) > 0 ||
+            travelAlongTreeExtendedRef.current[featureId]
+        ) {
+            return;
+        }
+
+        travelAlongTreeExtendedRef.current[featureId] = true;
+        travelAlongTreeExtensionNoticeConsumedRef.current[featureId] = false;
+        setFeatureUses(previous => ({
+            ...previous,
+            [useKey]: 1,
+            [`${featureId}_extended_notice_pending`]: 1
+        }));
+        addAlert(
+            "Travel Along the Tree's teleport is extended to 150 feet. You can bring up to six other willing creatures within 10 feet of you; they arrive in unoccupied spaces within 10 feet of your destination.",
+            "success"
+        );
+    };
+
+    const consumeTravelAlongTreeExtensionNotice = featureId => {
+        const feature = availableFeatures.find(candidate => candidate.id === featureId);
+        const pendingKey = `${featureId}_extended_notice_pending`;
+        if (
+            !isRageActive ||
+            feature?.ruleId !== "world_tree_travel" ||
+            !featureUses[pendingKey] ||
+            travelAlongTreeExtensionNoticeConsumedRef.current[featureId]
+        ) {
+            return false;
+        }
+
+        travelAlongTreeExtensionNoticeConsumedRef.current[featureId] = true;
+        setFeatureUses(previous => ({
+            ...previous,
+            [pendingKey]: 0
+        }));
+        return true;
+    };
+
+    const updateDivineFuryDamageType = async (featureId, damageType) => {
+        const feature = availableFeatures.find(candidate => candidate.id === featureId);
+        if (feature?.ruleId !== "zealot_divine_fury") return;
+
+        const nextChoices = { ...featureChoices };
+        if (damageType) nextChoices[featureId] = damageType;
+        else delete nextChoices[featureId];
+
+        if (!await saveCharacter({ featureChoices: nextChoices })) {
+            addAlert("Could not save the Divine Fury damage type. Please try again.", "error");
+            return;
+        }
+        setFeatureChoices(nextChoices);
+    };
+
+    const featureAdjustedAbilities = useMemo(
+        () => resolveFeatureAbilityScores(availableFeatures, character?.data?.abilities),
+        [availableFeatures, character?.data?.abilities]
+    );
+    const featureAdjustedCharacter = useMemo(
+        () => character
+            ? {
+                ...character,
+                data: {
+                    ...character.data,
+                    abilities: featureAdjustedAbilities
+                }
+            }
+            : character,
+        [character, featureAdjustedAbilities]
+    );
+    const featureGrantedSpells = useMemo(
+        () => resolveFeatureGrantedSpells(availableFeatures),
+        [availableFeatures]
+    );
+
+    useEffect(() => {
+        const classEntries = character?.data?.class_levels;
+        if (!characterLoaded || !Array.isArray(classEntries) || !allClassRules) return;
+
+        let cancelled = false;
+        const classEntriesByName = new Map();
+        classEntries.forEach(entry => {
+            const className = entry.class_name?.toLowerCase();
+            if (className && !classEntriesByName.has(className)) {
+                classEntriesByName.set(className, entry);
+            }
+        });
+
+        const refreshAvailableSpells = async () => {
+            const spellsByClass = {};
+            await Promise.all([...classEntriesByName].map(async ([className, classEntry]) => {
+                const classRules = allClassRules[className];
+                if (!classRules) return;
+
+                const query = buildSpellAvailabilityQuery(
+                    classEntry,
+                    classRules,
+                    character.data
+                );
+                const response = await fetch(
+                    `${API_BASE_URL}/api/spells/${className}${query}`
+                );
+                if (!response.ok) {
+                    throw new Error(`Failed to refresh ${className} spell availability`);
+                }
+                spellsByClass[className] = await response.json();
+            }));
+
+            if (cancelled) return;
+            const mergedSpells = {};
+            Object.values(spellsByClass).forEach(classSpells => {
+                Object.entries(classSpells).forEach(([level, spells]) => {
+                    if (!mergedSpells[level]) mergedSpells[level] = [];
+                    spells.forEach(spell => {
+                        if (!mergedSpells[level].some(existing => existing.name === spell.name)) {
+                            mergedSpells[level].push(spell);
+                        }
+                    });
+                });
+            });
+            setAvailableSpellsByClass(spellsByClass);
+            setAvailableSpells(mergedSpells);
+        };
+
+        refreshAvailableSpells().catch(error => {
+            if (!cancelled) {
+                console.error("Failed to refresh spell availability:", error);
+            }
+        });
+
+        return () => {
+            cancelled = true;
+        };
+    }, [
+        allClassRules,
+        character?.data?.class_levels,
+        character?.data?.choices,
+        character?.data?.feats,
+        character?.data?.featureChoices,
+        character?.data?.spells,
+        character?.data?.species,
+        character?.data?.species_variant,
+        characterLoaded
+    ]);
+
+    const hasRelentlessRage = availableFeatures.some(
+        feature => feature.ruleId === "barbarian_relentless_rage"
+    );
+
+    useEffect(() => {
+        if (
+            !characterLoaded ||
+            viewOnly ||
+            !hasRelentlessRage ||
+            String(character?.id) !== String(id)
+        ) {
+            setShowRelentlessRagePrompt(false);
+            setShowRelentlessRageCheck(false);
+            return;
+        }
+
+        if (currentHp > 0) {
+            if (relentlessRagePromptHandled) {
+                setRelentlessRagePromptHandled(false);
+            }
+            return;
+        }
+
+        if (!relentlessRagePromptHandled && !showRelentlessRageCheck) {
+            setShowRelentlessRagePrompt(true);
+        }
+    }, [
+        character?.id,
+        characterLoaded,
+        currentHp,
+        hasRelentlessRage,
+        id,
+        relentlessRagePromptHandled,
+        showRelentlessRageCheck,
+        viewOnly
+    ]);
+
+    const openRelentlessRageCheck = () => {
+        const nextDc = relentlessRageDc + 5;
+        setRelentlessRagePromptHandled(true);
+        setShowRelentlessRagePrompt(false);
+        setRelentlessRageCheckDc(relentlessRageDc);
+        setShowRelentlessRageCheck(true);
+        setRelentlessRageDc(nextDc);
+        setCharacter(prev => prev ? {
+            ...prev,
+            data: { ...prev.data, relentlessRageDc: nextDc }
+        } : prev);
+        saveCharacter({ relentlessRageDc: nextDc }).then(saved => {
+            if (!saved) {
+                addAlert("Could not save the Relentless Rage DC.", "error");
+            }
+        });
+    };
+
+    const featureSkillProficiencies = useMemo(
+        () => new Set(resolveFeatureSkillProficiencies(availableFeatures, featureChoices)),
+        [availableFeatures, featureChoices]
+    );
+
+    const characterSpeed = useMemo(
+        () => resolveFeatureSpeed(
+            speciesRules?.speed || "30 ft.",
+            availableFeatures,
+            inventoryItems,
+            armorRules
+        ),
+        [speciesRules?.speed, availableFeatures, inventoryItems, armorRules]
+    );
+    const characterDarkvision = useMemo(
+        () => resolveFeatureDarkvision(
+            availableFeatures,
+            featureChoices,
+            activeFeatures,
+            character?.data?.species_variant
+        ),
+        [availableFeatures, featureChoices, activeFeatures, character?.data?.species_variant]
+    );
+    const characterMovementSpeeds = useMemo(
+        () => resolveFeatureMovementSpeeds(
+            availableFeatures,
+            characterSpeed,
+            activeFeatures,
+            featureChoices
+        ),
+        [availableFeatures, characterSpeed, activeFeatures, featureChoices]
+    );
+
     const ac = useMemo(() => {
         if (!character) return 10;
 
-        const dexMod = calculateModifier(character.data.abilities.dexterity);
+        const dexMod = calculateModifier(featureAdjustedAbilities.dexterity);
         const featureArmorClass = resolveFeatureArmorClass(
             availableFeatures,
             inventoryItems,
             armorRules,
-            character.data.abilities,
+            featureAdjustedAbilities,
             character.data.ac_modifier || 0
         );
         if (featureArmorClass !== null) return featureArmorClass;
@@ -4446,6 +6252,149 @@ function CharacterSheet() {
         return baseAC + dexBonus + shieldBonus + acModifier;
     }, [character, inventoryItems, armorRules, availableFeatures]);
 
+    const persistentRageFeature = availableFeatures.find(
+        feature => feature.ruleId === "barbarian_persistent_rage"
+    );
+    const rageFeature = availableFeatures.find(
+        feature => feature.ruleId === "barbarian_rage"
+    );
+    const rageMaximum = resolveFeatureActivation(rageFeature, character?.level).maxUses;
+    const rageCurrent = rageFeature
+        ? Number(featureUses[rageFeature.id] ?? rageMaximum)
+        : 0;
+    const persistentRageMaximum = resolveFeatureActivation(
+        persistentRageFeature,
+        character?.level
+    ).maxUses;
+    const persistentRageCurrent = persistentRageFeature
+        ? Number(featureUses[persistentRageFeature.id] ?? persistentRageMaximum)
+        : 0;
+    const persistentRageAvailable = Boolean(
+        persistentRageFeature &&
+        rageFeature &&
+        Number.isFinite(rageMaximum) &&
+        Number.isFinite(rageCurrent) &&
+        rageCurrent < rageMaximum &&
+        persistentRageCurrent > 0
+    );
+    const persistentRageTooltip = persistentRageFeature
+        ? `Persistent Rage: Regain all expended Rage uses upon rolling Initiative${persistentRageCurrent <= 0 ? ". Recharge with a Long Rest" : ""}`
+        : "";
+
+    const activateRageRechargeFeature = featureId => {
+        const feature = availableFeatures.find(item => item.id === featureId);
+        const maxUses = resolveFeatureActivation(feature, character?.level).maxUses;
+        const currentUses = Number(featureUses[featureId] ?? maxUses);
+        if (
+            viewOnly ||
+            !RAGE_RECHARGEABLE_FEATURE_IDS.has(feature?.ruleId) ||
+            !Number.isFinite(currentUses) ||
+            currentUses <= 0
+        ) {
+            return;
+        }
+
+        setFeatureUses(previous => ({
+            ...previous,
+            [featureId]: 0
+        }));
+        addAlert(`${feature.name} has been activated.`, "success");
+    };
+
+    const rechargeRageRechargeFeature = featureId => {
+        const feature = availableFeatures.find(item => item.id === featureId);
+        if (
+            viewOnly ||
+            !RAGE_RECHARGEABLE_FEATURE_IDS.has(feature?.ruleId) ||
+            Number(featureUses[featureId] ?? resolveFeatureActivation(feature, character?.level).maxUses) > 0 ||
+            !rageFeature ||
+            !Number.isFinite(rageMaximum) ||
+            rageCurrent <= 0
+        ) {
+            return;
+        }
+
+        setFeatureUses(previous => {
+            const currentRageUses = Number(previous[rageFeature.id] ?? rageMaximum);
+            if (Number(previous[featureId] ?? 0) > 0 || currentRageUses <= 0) {
+                return previous;
+            }
+
+            return {
+                ...previous,
+                [featureId]: 1,
+                [rageFeature.id]: currentRageUses - 1
+            };
+        });
+        addAlert(`${feature.name} has been recharged using one Rage use.`, "success");
+    };
+
+    const activateRageOfGodsReaction = featureId => {
+        const feature = availableFeatures.find(item => item.id === featureId);
+        if (
+            viewOnly ||
+            feature?.ruleId !== "zealot_rage_of_the_gods" ||
+            !activeFeatures.includes(featureId) ||
+            !rageFeature ||
+            !Number.isFinite(rageMaximum) ||
+            !Number.isFinite(rageCurrent) ||
+            rageCurrent <= 0
+        ) {
+            return;
+        }
+
+        setFeatureUses(previous => {
+            const currentRageUses = Number(previous[rageFeature.id] ?? rageMaximum);
+            if (!Number.isFinite(currentRageUses) || currentRageUses <= 0) {
+                return previous;
+            }
+            return {
+                ...previous,
+                [rageFeature.id]: currentRageUses - 1
+            };
+        });
+        addAlert("You activate your Rage of the Gods Reaction!", "success");
+    };
+
+    const activateRageOfGodsFeature = featureId => {
+        const feature = availableFeatures.find(item => item.id === featureId);
+        const maxUses = resolveFeatureActivation(feature, character?.level).maxUses;
+        const currentUses = Number(featureUsesRef.current[featureId] ?? maxUses);
+        if (
+            viewOnly ||
+            feature?.ruleId !== "zealot_rage_of_the_gods" ||
+            activeFeaturesRef.current.includes(featureId) ||
+            !Number.isFinite(currentUses) ||
+            currentUses <= 0
+        ) {
+            return false;
+        }
+
+        const nextActiveFeatures = [...activeFeaturesRef.current, featureId];
+        const nextFeatureUses = {
+            ...featureUsesRef.current,
+            [featureId]: currentUses - 1
+        };
+        activeFeaturesRef.current = nextActiveFeatures;
+        featureUsesRef.current = nextFeatureUses;
+        setActiveFeatures(nextActiveFeatures);
+        setFeatureUses(nextFeatureUses);
+        addAlert("Rage of the Gods Form activated.", "success");
+        return true;
+    };
+
+    const activatePersistentRage = () => {
+        if (!persistentRageAvailable || !rageFeature || !persistentRageFeature) return;
+
+        setFeatureUses(previous => ({
+            ...previous,
+            [rageFeature.id]: rageMaximum,
+            [persistentRageFeature.id]: 0
+        }));
+        setShowPersistentRagePrompt(false);
+        addAlert("Persistent Rage has been activated.", "success");
+    };
+
     const initiativeBonus = useMemo(() => {
         if (!character) return 0;
 
@@ -4464,11 +6413,31 @@ function CharacterSheet() {
         );
     }, [character, availableFeatures, currentProficiencyBonus]);
 
+    const initiativeAdvantageSources = resolveFeatureAdvantageSources(
+        availableFeatures,
+        activeFeatures,
+        "initiative"
+    );
+    const hasInitiativeAdvantage = initiativeAdvantageSources.length > 0;
+    const initiativeAdvantageTooltip = initiativeAdvantageSources
+        .map(({ featureName, note }) =>
+            `Advantage from ${featureName}${note ? `. ${note}` : "."}`
+        )
+        .join("\n");
+    const savingThrowWidgetTags = useMemo(
+        () => resolveFeatureWidgetTags(
+            availableFeatures,
+            "saving_throws",
+            activeFeatures,
+            featureChoices
+        ),
+        [availableFeatures, activeFeatures, featureChoices]
+    );
 
     // --- Dynamic Defenses Logic ---
     const defenses = useMemo(
-        () => resolveFeatureDefenses(availableFeatures, activeFeatures),
-        [availableFeatures, activeFeatures]
+        () => resolveFeatureDefenses(availableFeatures, activeFeatures, featureChoices),
+        [availableFeatures, activeFeatures, featureChoices]
     );
 
     const conditions = useMemo(() => character?.data?.conditions || { exhaustion: 0 }, [character]);
@@ -4507,6 +6476,12 @@ function CharacterSheet() {
     };
 
     const toggleSpellSelection = (name, className, mode = "prepared") => {
+        if (resolveFeatureGrantedSpells(availableFeatures).some(
+            spell => spell.className === className && spell.name === name
+        )) {
+            return;
+        }
+
         const scClasses = getSpellcastingClasses(character, allClassRules);
         const migratedSpells = migrateSpellsData(character.data.spells, scClasses);
         const classAvailableSpells = availableSpellsByClass?.[className] || {};
@@ -4631,51 +6606,7 @@ function CharacterSheet() {
     // --- Dynamic Spellcasting Rule Resolution ---
     const spellcastingRules = useMemo(() => {
         if (!character || !allClassRules) return null;
-        let rules = null;
-        let source = null;
-        const classLevels = character.data?.class_levels || [];
-
-        // Check every class the character has
-        for (const classEntry of classLevels) {
-            const className = classEntry.class_name?.toLowerCase();
-            const classData = allClassRules[className];
-            if (!classData) continue;
-
-            // Check subclass spellcasting
-            const subclassName = classEntry.subclass?.toLowerCase();
-            if (subclassName && classData.subclasses?.[subclassName]) {
-                const subclassFeatures = classData.subclasses[subclassName].features;
-                for (const level in subclassFeatures) {
-                    const feature = subclassFeatures[level]
-                        .find(f =>
-                            f.name === "Spellcasting" ||
-                            f.id?.includes("spellcasting")
-                        );
-                    if (feature?.details) {
-                        rules = {
-                            ...feature.details
-                        };
-                        source = "Subclass";
-                        break;
-                    }
-                }
-            }
-
-            // Check normal class spellcasting
-            if (!rules && classData.spellcasting) {
-                rules = {
-                    ...classData.spellcasting
-                };
-                source = "Class";
-            }
-            if (rules) break;
-        }
-        return rules
-            ? {
-                ...rules,
-                source
-            }
-            : null;
+        return getSpellcastingClasses(character, allClassRules)[0]?.rules || null;
     }, [allClassRules, character]);
 
     const hasSpellcasting = useMemo(() => {
@@ -4962,9 +6893,39 @@ function CharacterSheet() {
                                 {character.data.species}
                                 {character.data.species_variant ? ` (${character.data.species_variant})` : ""} |
                                 {character.data.size || speciesRules?.size || "Medium"} |
-                                {speciesRules?.speed || "30 ft."}
+                                {characterSpeed}
                             </span>
+                            {characterMovementSpeeds.climb && (
+                                <span className="detail-pill movement-speed-pill">
+                                    Climb Speed: <strong>{characterMovementSpeeds.climb}</strong>
+                                </span>
+                            )}
+                            {characterMovementSpeeds.swim && (
+                                <span className="detail-pill movement-speed-pill">
+                                    Swim Speed: <strong>{characterMovementSpeeds.swim}</strong>
+                                </span>
+                            )}
+                            {characterMovementSpeeds.fly && (
+                                <span className="detail-pill movement-speed-pill">
+                                    Fly Speed: <strong>{characterMovementSpeeds.fly}</strong>
+                                    {characterMovementSpeeds.hovering?.fly && (
+                                        <span
+                                            className="movement-speed-hover"
+                                            title="Hovering"
+                                            aria-label="Hovering"
+                                            tabIndex={0}
+                                        >
+                                            H
+                                        </span>
+                                    )}
+                                </span>
+                            )}
                             <span className="detail-pill background-pill">{character.data.background}</span>
+                            {characterDarkvision && (
+                                <span className="detail-pill darkvision-pill">
+                                    Darkvision: <strong>{characterDarkvision}ft</strong>
+                                </span>
+                            )}
                         </div>
                         <div className="header-proficiencies">
                             {character.data.proficiencies && (
@@ -5035,7 +6996,7 @@ function CharacterSheet() {
                                     {deathSaves.failures >= 3 || deathSaves.successes >= 3 ? (
                                         <div
                                             className={`death-save-outcome ${deathSaves.failures >= 3 ? "dead" : "stable"}`}
-                                            role="status"
+                                            role="button"
                                         >
                                             <i
                                                 className={`fa-solid ${deathSaves.failures >= 3 ? "fa-skull" : "fa-shield-heart"}`}
@@ -5176,10 +7137,13 @@ function CharacterSheet() {
                                                 .slice(0, 7);
                                             setTemporaryHpInput(sanitized);
                                         }}
-                                        onKeyDown={(event) => {
+                                        onBlur={() => {
+                                            commitTemporaryHpInput();
+                                        }}
+                                        onKeyDown={async (event) => {
                                             if (event.key === "Enter") {
                                                 event.preventDefault();
-                                                commitTemporaryHpInput();
+                                                await commitTemporaryHpInput();
                                             }
                                         }}
                                         className="temp-hp-input"
@@ -5205,12 +7169,38 @@ function CharacterSheet() {
                                 <div
                                     className="initiative-display"
                                     title="Initiative modifier"
-                                    aria-label={`Initiative modifier: ${initiativeBonus >= 0 ? "+" : ""}${initiativeBonus}`}
+                                    aria-label={`Initiative modifier: ${initiativeBonus >= 0 ? "+" : ""}${initiativeBonus}${hasInitiativeAdvantage ? ", Advantage" : ""}`}
                                 >
                                     <span className="initiative-value">
                                         {initiativeBonus >= 0 ? "+" : ""}{initiativeBonus}
                                     </span>
                                     <span className="initiative-label">INIT</span>
+                                    {hasInitiativeAdvantage && (
+                                        <span
+                                            className="adv-indicator initiative-adv-indicator"
+                                            title={initiativeAdvantageTooltip}
+                                            aria-label={initiativeAdvantageTooltip}
+                                            tabIndex={0}
+                                        >
+                                            ✧ ADV
+                                        </span>
+                                    )}
+                                    {persistentRageFeature && (
+                                        <button
+                                            type="button"
+                                            className={`persistent-rage-initiative-indicator ${persistentRageAvailable ? "available" : ""}`}
+                                            title={persistentRageTooltip}
+                                            aria-label={persistentRageTooltip}
+                                            aria-disabled={!persistentRageAvailable}
+                                            onClick={() => {
+                                                if (persistentRageAvailable) {
+                                                    setShowPersistentRagePrompt(true);
+                                                }
+                                            }}
+                                        >
+                                            PR
+                                        </button>
+                                    )}
                                 </div>
                             </div>
                         </div>
@@ -5223,8 +7213,13 @@ function CharacterSheet() {
                     <h3>Abilities</h3>
                     <div className="ability-grid">
                         {ABILITY_SCORES.map(({ name, key }) => {
-                            const score = character.data?.abilities?.[key] ?? 10;
+                            const score = featureAdjustedAbilities[key] ?? 10;
                             const mod = calculateModifier(score);
+                            const abilityScoreTags = resolveFeatureAbilityScoreTags(
+                                availableFeatures,
+                                key,
+                                score
+                            );
                             const hasAdvantage = featureGrantsAdvantage(
                                 availableFeatures,
                                 activeFeatures,
@@ -5244,6 +7239,17 @@ function CharacterSheet() {
                                     })}
                                 >
                                     <span className="ability-name">{name.slice(0, 3).toUpperCase()}</span>
+                                    {abilityScoreTags.map(({ label, tooltip }) => (
+                                        <span
+                                            key={`${key}-${label}`}
+                                            className="ability-feature-indicator"
+                                            title={tooltip}
+                                            aria-label={tooltip}
+                                            tabIndex={0}
+                                        >
+                                            {label}
+                                        </span>
+                                    ))}
                                     <span className="ability-mod">{mod >= 0 ? "+" : ""}{mod}</span>
                                     <span className="ability-score">{score}</span>
                                     {hasAdvantage && <div className="adv-indicator" title="Advantage from an active feature">✧ ADV</div>}
@@ -5256,9 +7262,31 @@ function CharacterSheet() {
                 <div key="saves" className="widget card saves-widget">
                     {!isLayoutLocked && <div className="widget-handle">⠿</div>}
                     <h3>Saving Throws</h3>
+                    {savingThrowWidgetTags.map(tag => {
+                        const unavailable =
+                            viewOnly ||
+                            !isRageActive ||
+                            Number(featureUses[tag.featureId] || 0) > 0;
+                        return (
+                            <div className="combat-form-tag" key={tag.id}>
+                                <span className="combat-form-tag-name">{tag.name}</span>
+                                <p>{tag.description}</p>
+                                {tag.ruleId === "zealot_fanatical_focus" && (
+                                    <button
+                                        type="button"
+                                        className={`activate-btn fanatical-focus-widget-activate ${unavailable ? "disabled" : ""}`}
+                                        disabled={unavailable}
+                                        onClick={() => activateFanaticalFocus(tag.featureId)}
+                                    >
+                                        Activate
+                                    </button>
+                                )}
+                            </div>
+                        );
+                    })}
                     <div className="saves-list">
                         {ABILITY_SCORES.map(({ name, key }) => {
-                            const score = character.data?.abilities?.[key] ?? 10;
+                            const score = featureAdjustedAbilities[key] ?? 10;
                             const base = calculateModifier(score);
                             const isProficient = proficientSaves.includes(key);
                             const total = base + (isProficient ? currentProficiencyBonus : 0);
@@ -5310,9 +7338,10 @@ function CharacterSheet() {
                     <h3>Skills</h3>
                     <div className="skills-container scrollable">
                         {SKILL_LIST.map(skill => {
-                            const isProficient = skills[skill.key] ?? false;
+                            const isGrantedByFeature = featureSkillProficiencies.has(skill.key);
+                            const isProficient = (skills[skill.key] ?? false) || isGrantedByFeature;
                             const isExpertise = character.data?.skillExpertise?.[skill.key] ?? false;
-                            const abilityScore = character.data.abilities[skill.ability];
+                            const abilityScore = featureAdjustedAbilities[skill.ability];
                             const mod = calculateModifier(abilityScore);
                             const proficiencyMultiplier = isExpertise ? 2 : (isProficient ? 1 : 0);
                             const bonus = mod + (currentProficiencyBonus * proficiencyMultiplier);
@@ -5320,18 +7349,25 @@ function CharacterSheet() {
                             // Check if this skill is from the background
                             const bgSkills = (character.data?.choices?.background_skills || []).map(s => s.toLowerCase().replace(/\s+/g, '_'));
                             const isFromBackground = bgSkills.includes(skill.key);
+                            const isLocked = isFromBackground || isGrantedByFeature || viewOnly;
 
                             return (
                                 <div
                                     key={skill.key}
-                                    className={`skill-row ${isFromBackground || viewOnly ? 'is-locked' : ''}`}
-                                    title={isFromBackground ? `Gained from background (${character.data.background})` : ""}
+                                    className={`skill-row ${isLocked ? 'is-locked' : ''}`}
+                                    title={
+                                        isFromBackground
+                                            ? `Gained from background (${character.data.background})`
+                                            : isGrantedByFeature
+                                                ? "Granted by Primal Knowledge"
+                                                : ""
+                                    }
                                 >
                                     <span
-                                        className={`prof-toggle ${isProficient ? "is-prof" : ""} ${isFromBackground || viewOnly ? "locked" : ""}`}
-                                        onClick={() => !isFromBackground && !viewOnly && toggleSkillProficiency(skill.key)}
+                                        className={`prof-toggle ${isProficient ? "is-prof" : ""} ${isLocked ? "locked" : ""}`}
+                                        onClick={() => !isLocked && toggleSkillProficiency(skill.key)}
                                     >
-                                        {(isFromBackground || viewOnly) && <span className="lock-icon-tiny">🔒</span>}
+                                        {isLocked && <span className="lock-icon-tiny">🔒</span>}
                                     </span>
                                     <span className="skill-name">{skill.name}</span>
                                     <span className="skill-bonus">
@@ -5358,7 +7394,7 @@ function CharacterSheet() {
                     </div>
                 </div>
 
-                <div key="features" className="widget card features-widget">
+                <div key="features" id="features-widget" className="widget card features-widget">
                     {!isLayoutLocked && <div className="widget-handle">⠿</div>}
                     <div className="features-header">
                         <h3>Features</h3>
@@ -5382,10 +7418,28 @@ function CharacterSheet() {
                                 isExpanded={expandedFeatures[f.id]}
                                 onToggle={toggleFeature}
                                 level={character.level}
+                                currentHp={currentHp}
+                                maxHp={effectiveMaxHp}
+                                onUseWarriorOfGods={useWarriorOfGods}
                                 isActive={activeFeatures.includes(f.id)}
                                 onActivate={toggleFeatureActive}
+                                isRageActive={isRageActive}
+                                onActivateRage={activateRageWithForm}
+                                featureUses={featureUses}
+                                onExtendTravelAlongTree={extendTravelAlongTree}
+                                onConsumeTravelAlongTreeExtension={consumeTravelAlongTreeExtensionNotice}
                                 currentUses={featureUses[f.id]}
-                                characterData={character}
+                                rageCurrentUses={rageCurrent}
+                                rageMaximumUses={rageMaximum}
+                                onActivateRageRechargeFeature={activateRageRechargeFeature}
+                                onRechargeRageRechargeFeature={rechargeRageRechargeFeature}
+                                onActivateFanaticalFocus={activateFanaticalFocus}
+                                onActivateRageOfGodsReaction={activateRageOfGodsReaction}
+                                onActivateRageOfGods={activateRageOfGodsFeature}
+                                relentlessRageDc={relentlessRageDc}
+                                persistentRageAvailable={persistentRageAvailable}
+                                onActivatePersistentRage={activatePersistentRage}
+                                characterData={featureAdjustedCharacter}
                                 classRules={classRules}
                                 allClassRules={allClassRules}
                                 ruleOptions={ruleOptions}
@@ -5400,6 +7454,8 @@ function CharacterSheet() {
                                 setFeatureNotes={setFeatureNotes}
                                 availableSpells={availableSpells}
                                 availableSpellsByClass={availableSpellsByClass}
+                                availableFeatures={availableFeatures}
+                                addAlert={addAlert}
                                 viewOnly={viewOnly}
                                 isAuthorized={isAuthorized}
                             />
@@ -5426,7 +7482,7 @@ function CharacterSheet() {
                                     isActive={activeFeatures.includes(f.id)}
                                     onActivate={toggleFeatureActive}
                                     currentUses={featureUses[f.id]}
-                                    characterData={character}
+                                    characterData={featureAdjustedCharacter}
                                     classRules={classRules}
                                     allClassRules={allClassRules}
                                     ruleOptions={ruleOptions}
@@ -5441,6 +7497,8 @@ function CharacterSheet() {
                                     setFeatureNotes={setFeatureNotes}
                                     availableSpells={availableSpells}
                                     availableSpellsByClass={availableSpellsByClass}
+                                    availableFeatures={availableFeatures}
+                                    addAlert={addAlert}
                                     viewOnly={viewOnly}
                                     isAuthorized={isAuthorized}
                                 />
@@ -5454,12 +7512,16 @@ function CharacterSheet() {
                     <h3>Combat Actions</h3>
                     <div className="scrollable">
                         <CombatWidget
-                            character={character}
+                            character={featureAdjustedCharacter}
                             inventory={inventoryItems}
                             features={availableFeatures}
                             profBonus={currentProficiencyBonus}
                             weaponRules={weaponRules}
                             activeFeatures={activeFeatures}
+                            featureChoices={featureChoices}
+                            onToggleFeature={toggleFeatureActive}
+                            onSetFeatureChoice={updateDivineFuryDamageType}
+                            addAlert={addAlert}
                             viewOnly={viewOnly}
                         />
                     </div>
@@ -5605,16 +7667,17 @@ function CharacterSheet() {
                     hasSpellcasting && spellcastingRules && (
                         <div
                             key="spellcasting"
-                            data-grid={{ x: 0, y: 0, w: 12, h: 12, minH: LAYOUT_CONSTRAINTS.spellcasting.minH }}
+                            data-grid={gridLayouts.lg.find(item => item.i === "spellcasting")}
                             className="widget card spellcasting-widget"
                         >
                             <SpellcastingWidget
                                 hasSpellcasting={hasSpellcasting}
                                 spellcastingRules={spellcastingRules}
                                 spellSlotsRules={spellSlotsRules}
-                                character={character}
+                                character={featureAdjustedCharacter}
                                 availableSpells={availableSpells}
                                 availableSpellsByClass={availableSpellsByClass}
+                                featureGrantedSpells={featureGrantedSpells}
                                 isLayoutLocked={isLayoutLocked}
                                 currentProficiencyBonus={currentProficiencyBonus}
                                 onOpenOverlay={() => { setShowSpellOverlay(true); setSpellOverlayMinimized(false); }}
@@ -5623,6 +7686,7 @@ function CharacterSheet() {
                                 setSpellSlotsCurrent={setSpellSlotsCurrent}
                                 addAlert={addAlert}
                                 saveCharacter={saveCharacter}
+                                allClassRules={allClassRules}
                             />
                         </div>
                     )
@@ -5633,7 +7697,7 @@ function CharacterSheet() {
                 <LevelUpOverlay
                     show={showLevelUpOverlay}
                     minimized={levelUpMinimized}
-                    character={character}
+                    character={featureAdjustedCharacter}
                     previousLevel={previousLevel}
                     leveledUpClass={levelUpClass}
                     availableFeatures={availableFeatures}
@@ -5653,7 +7717,7 @@ function CharacterSheet() {
                     resolveOptionsForFeature={(feat) =>
                         resolveOptionsForFeature(
                             feat,
-                            character,
+                            featureAdjustedCharacter,
                             classRules,
                             allClassRules,
                             ruleOptions,
@@ -5678,11 +7742,15 @@ function CharacterSheet() {
                 onMinimize={() => setSpellOverlayMinimized(true)}
                 onRestore={() => setSpellOverlayMinimized(false)}
                 availableSpellsByClass={availableSpellsByClass}
+                featureGrantedSpells={featureGrantedSpells}
                 character={spellOverlayPreviewMode ? { ...character, level: previewLevel, data: { ...character.data, spells: previewSpells } } : character}
                 spellcastingRules={spellcastingRules}
                 spellSlotsRules={spellSlotsRules}
                 allClassRules={allClassRules}
                 onToggleSpell={spellOverlayPreviewMode ? (name, className) => {
+                    if (featureGrantedSpells.some(
+                        spell => spell.className === className && spell.name === name
+                    )) return;
                     setPreviewSpells(prev => {
                         const migrated = migrateSpellsData(prev, getSpellcastingClasses(character, allClassRules));
                         const current = migrated[className] || [];
@@ -5760,14 +7828,167 @@ function CharacterSheet() {
                 </div>
             )}
 
+            {showPersistentRagePrompt && createPortal(
+                <section
+                    className="relentless-rage-notification persistent-rage-notification"
+                    role="alertdialog"
+                    aria-labelledby="persistent-rage-notification-message"
+                    onClick={activatePersistentRage}
+                >
+                    <p id="persistent-rage-notification-message">
+                        Have you just rolled Initiative? It looks like you are missing Rage uses. Would you like to regain all Rage uses? Once per Long Rest.
+                    </p>
+                    <div className="relentless-rage-notification-actions">
+                        <button type="button" className="relentless-rage-activate">
+                            Activate
+                        </button>
+                        <button
+                            type="button"
+                            className="relentless-rage-dismiss"
+                            aria-label="Dismiss Persistent Rage notification"
+                            onClick={event => {
+                                event.stopPropagation();
+                                setShowPersistentRagePrompt(false);
+                            }}
+                        >
+                            ×
+                        </button>
+                    </div>
+                </section>,
+                document.body
+            )}
+
+            {showAspectRestNotification && createPortal(
+                <section
+                    className="relentless-rage-notification aspect-rest-notification"
+                    role="status"
+                    aria-label="Aspect of the Wilds Long Rest reminder"
+                    tabIndex={0}
+                    onClick={scrollToAspectOfTheWilds}
+                    onKeyDown={event => {
+                        if (
+                            event.target === event.currentTarget &&
+                            (event.key === "Enter" || event.key === " ")
+                        ) {
+                            event.preventDefault();
+                            scrollToAspectOfTheWilds();
+                        }
+                    }}
+                >
+                    <p>
+                        <strong>Aspect of the Wilds:</strong> You can choose a different Aspect after this Long Rest. Click to go to the feature.
+                    </p>
+                    <div className="relentless-rage-notification-actions">
+                        <button
+                            type="button"
+                            className="relentless-rage-dismiss"
+                            aria-label="Dismiss Aspect of the Wilds reminder"
+                            onClick={event => {
+                                event.stopPropagation();
+                                setShowAspectRestNotification(false);
+                            }}
+                        >
+                            ×
+                        </button>
+                    </div>
+                </section>,
+                document.body
+            )}
+
+            {showRelentlessRagePrompt && createPortal(
+                <section
+                    className="relentless-rage-notification"
+                    role="alertdialog"
+                    aria-labelledby="relentless-rage-notification-message"
+                    onClick={openRelentlessRageCheck}
+                >
+                    <p id="relentless-rage-notification-message">
+                        <strong>Relentless Rage:</strong> Would you like to roll a check to drop to 1 Hit Point instead?
+                    </p>
+                    <div className="relentless-rage-notification-actions">
+                        <button
+                            type="button"
+                            className="relentless-rage-activate"
+                        >
+                            Activate
+                        </button>
+                        <button
+                            type="button"
+                            className="relentless-rage-dismiss"
+                            aria-label="Dismiss Relentless Rage notification"
+                            onClick={event => {
+                                event.stopPropagation();
+                                setRelentlessRagePromptHandled(true);
+                                setShowRelentlessRagePrompt(false);
+                            }}
+                        >
+                            ×
+                        </button>
+                    </div>
+                </section>,
+                document.body
+            )}
+
+            {showRelentlessRageCheck && createPortal(
+                <div className="choice-overlay-backdrop relentless-rage-overlay">
+                    <section
+                        className="choice-overlay-card relentless-rage-modal"
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby="relentless-rage-modal-title"
+                    >
+                        <div className="choice-overlay-header">
+                            <h3 id="relentless-rage-modal-title">Relentless Rage</h3>
+                            <button
+                                type="button"
+                                className="close-btn"
+                                aria-label="Close Relentless Rage check"
+                                onClick={() => setShowRelentlessRageCheck(false)}
+                            >
+                                ×
+                            </button>
+                        </div>
+                        <div className="relentless-rage-modal-content">
+                            <p>
+                                Roll a Constitution Saving Throw DC {relentlessRageCheckDc}. On a fail, you drop to 0 Hit Points. On a success, you drop to 1 Hit Point instead. DC increases by 5 each time you use this feature, until you take a Short or Long Rest, when it resets to 10.
+                            </p>
+                        </div>
+                        <div className="relentless-rage-modal-actions">
+                            <button
+                                type="button"
+                                className="relentless-rage-result-button success"
+                                onClick={() => {
+                                    setShowRelentlessRageCheck(false);
+                                    updateCurrentHp(1);
+                                }}
+                            >
+                                Success
+                            </button>
+                            <button
+                                type="button"
+                                className="relentless-rage-result-button fail"
+                                onClick={() => {
+                                    setShowRelentlessRageCheck(false);
+                                    updateCurrentHp(0);
+                                }}
+                            >
+                                Fail
+                            </button>
+                        </div>
+                    </section>
+                </div>,
+                document.body
+            )}
+
             <RestOverlay
                 show={showRestOverlay}
                 preselectedRest={pendingRestType}
-                character={character}
+                character={featureAdjustedCharacter}
                 currentHp={currentHp}
                 maxHp={effectiveMaxHp}
                 classRules={classRules}
                 availableFeatures={availableFeatures}
+                featureChoices={featureChoices}
                 onClose={() => setShowRestOverlay(false)}
                 onCompleteRest={handleCompleteRest}
             />
@@ -5857,7 +8078,7 @@ function CharacterSheet() {
 
                                                                 const missing = requiredAbilities
                                                                     .filter(ability => {
-                                                                        const score = character?.data?.abilities?.[ability.toLowerCase()] || 0;
+                                                                        const score = featureAdjustedAbilities[ability.toLowerCase()] || 0;
                                                                         return score < 13;
                                                                     })
                                                                     .map(ability => `${ability} 13+`)
@@ -5989,7 +8210,7 @@ function CharacterSheet() {
                                                                         {visibleFeatures.map(feature => {
                                                                             const options = resolveOptionsForFeature(
                                                                                 feature,
-                                                                                character,
+                                                                                featureAdjustedCharacter,
                                                                                 previewClassRules,
                                                                                 allClassRules,
                                                                                 ruleOptions,
@@ -6045,7 +8266,7 @@ function CharacterSheet() {
                                                                                             <PreviewChoiceDetails
                                                                                                 feature={feature}
                                                                                                 choice={choice}
-                                                                                                character={character}
+                                                                                                character={featureAdjustedCharacter}
                                                                                                 level={previewLevel}
                                                                                                 classRules={previewClassRules}
                                                                                                 allClassRules={allClassRules}
@@ -6110,7 +8331,7 @@ function CharacterSheet() {
                                                                                                 {feature.prerequisite && (() => {
                                                                                                     const warning = checkFeatPrerequisites(
                                                                                                         feature.prerequisite,
-                                                                                                        character,
+                                                                                                        featureAdjustedCharacter,
                                                                                                         previewLevel,
                                                                                                         previewClassRules,
                                                                                                         allClassRules,
@@ -6263,7 +8484,7 @@ function CharacterSheet() {
                 currentChoice={choiceOverlay.feature ? (choiceOverlay.isPreview ? previewChoices[choiceOverlay.feature.id] : featureChoices[choiceOverlay.feature.id]) : null}
                 onClose={() => setChoiceOverlay({ isOpen: false, feature: null })}
                 level={choiceOverlay.isPreview ? previewLevel : character.level}
-                character={character}
+                character={featureAdjustedCharacter}
                 classRules={
                     choiceOverlay.isPreview && selectedLevelUpClass
                         ? allClassRules[selectedLevelUpClass.toLowerCase()]

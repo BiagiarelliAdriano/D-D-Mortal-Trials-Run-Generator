@@ -5,16 +5,49 @@ This project was bootstrapped with [Create React App](https://github.com/faceboo
 ## Feature automation
 
 Feature-specific automation is configured beside each feature in
-`encounter_generator/data/rules/classes.py` using its `automation` object.
+`encounter_generator/data/rules/classes.py` or its subclass rule module using its
+`automation` object.
 The shared resolvers live in `src/components/FeatureAutomation.js`.
 
 An automation object can define a toggle activation with an optional `usesDetail`
 reference, plus effects such as `advantage`, `damage_bonus`, `resistance`, and
 `armor_class`.
-Effects can be gated by `activeOnly`; damage bonuses can reference a scaling
-table with `valueDetail` and declare their attack requirements in `condition`.
+Effects can be gated by `activeOnly` or `requiresActiveFeatures`, which lists
+stable rule IDs that must be active. Damage bonuses can reference a scaling
+table with `valueDetail`, add bonus dice with `dice` or `diceDetail`, and declare
+their attack requirements in `condition`. `diceUpgrade` can replace those dice
+with a detail from another feature when that upgrade feature is present.
+`diceCountFromDetail` can build dice notation from a scaling detail on another
+feature, and `requiresActiveFeatures` gates the bonus on active features
+identified by their stable rule IDs.
+An `ability_score_tag` effect can display a tooltip-bearing tag beneath a matching
+ability name; `{abilityScore}` in its tooltip is replaced with the character's
+current score.
+An `ability_score_bonus` effect can increase selected ability scores, optionally
+limiting them with `maximum`; the sheet applies these as derived scores rather
+than modifying the character's stored base scores.
+`spell_grant` effects can add class-tagged spell instances with an optional
+spellcasting `ability` and `ritualOnly` restriction.
+Conditional effects can use `requiresFeatureChoice` with a stable `featureId`
+and selected `value`. Resistance effects can specify `displayOrder`.
+`combat_action` effects with `actionType`, `name`, and `description` add
+conditional entries to the Combat Actions widget; `combat_tag` effects display
+a conditional note beneath its action fields.
 Advantage effects may include a `note` shown with the granting feature's name in
 the saving-throw tooltip.
+Toggle activations can set `ui: "combat_actions"` to show their activate/deactivate
+control in the Combat Actions widget, with `activeMessage` displayed while active.
+An `activationReminder` may reference another class feature by its stable rule ID
+and provide an informational message shown when activating the feature.
+Skill proficiency features can declare a `details.choice` with
+`type: "skill_proficiency"` and `optionsSource: "class_skills"`; the
+`skill_proficiency` effect can derive its granted skills from the saved feature
+choice using `valueFrom: "feature_choice"`.
+Extra Attack features can declare an `extra_attack` effect with the total number
+of attacks made using the Attack action. The Combat Actions widget displays the
+highest applicable count, so upgraded Extra Attack features replace earlier ones.
+Movement features can declare a `speed_bonus` effect with a flat `value` and
+optionally require that the character not be wearing a specified armor type.
 Armor class effects can declare a base value, ability modifiers, and equipped
 item-name fragments to ignore when checking armor requirements.
 Features that permit a limited choice change after a rest can declare

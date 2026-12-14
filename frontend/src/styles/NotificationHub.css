@@ -18,8 +18,8 @@
     padding: 16px 20px;
     border-radius: 14px;
     display: flex;
-    justify-content: space-between;
-    align-items: center;
+    flex-direction: column;
+    align-items: stretch;
     background: var(--bg-card); /* Thematic Purple */
     backdrop-filter: blur(14px);
     -webkit-backdrop-filter: blur(14px);
@@ -70,6 +70,34 @@
     display: flex;
     align-items: center;
     gap: 16px;
+}
+
+.toast-main {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+}
+
+.toast-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.toast-action-button {
+    padding: 6px 12px;
+    border: 1px solid var(--accent);
+    border-radius: 6px;
+    background: rgba(255, 215, 0, 0.12);
+    color: var(--accent);
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.toast-action-button:hover {
+    background: rgba(255, 215, 0, 0.24);
 }
 
 .toast-icon {

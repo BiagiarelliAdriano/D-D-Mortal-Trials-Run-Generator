@@ -16,11 +16,12 @@ export const NotificationProvider = ({ children }) => {
      * @param {string} message 
      * @param {string} type - 'success' | 'error' | 'info' | 'warning' | 'loading'
      * @param {number} duration - ms before auto-dismiss
+     * @param {Array<{label: string, onClick: Function}>} actions
      * @returns {number} The notification ID
      */
-    const addAlert = useCallback((message, type = 'info', duration = 5000) => {
+    const addAlert = useCallback((message, type = 'info', duration = 5000, actions = []) => {
         const id = Date.now() + Math.random();
-        setNotifications(prev => [...prev, { id, message, type }]);
+        setNotifications(prev => [...prev, { id, message, type, actions }]);
 
         if (duration > 0) {
             setTimeout(() => {

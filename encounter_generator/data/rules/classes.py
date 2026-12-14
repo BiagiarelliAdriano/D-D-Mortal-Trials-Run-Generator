@@ -74,6 +74,10 @@ BARBARIAN = {
                         "action": "Bonus Action",
                         "usesDetail": "uses"
                     },
+                    "activationReminder": {
+                        "featureId": "barbarian_instinctive_pounce",
+                        "message": "Remember, you can activate Instinctive Pounce whenever you activate Rage."
+                    },
                     "effects": [
                         {
                             "type": "advantage",
@@ -190,6 +194,13 @@ BARBARIAN = {
                 "name": "Reckless Attack",
                 "summary": "Gain Advantage on Strength attacks for the turn; attackers gain Advantage against you.",
                 "description": "You can throw aside all concern for defense to attack with fierce desperation. When you make your first attack on your turn, you can decide to attack recklessly. Doing so gives you Advantage on attack rolls using Strength until the start of your next turn, but attack rolls against you have Advantage until your next turn.",
+                "automation": {
+                    "activation": {
+                        "mode": "toggle",
+                        "ui": "combat_actions",
+                        "activeMessage": "You have Advantage on all Attacks, but all creatures have Advantage on Attacks against you."
+                    }
+                },
                 "details": {
                     "Action": "Passive",
                 }
@@ -216,8 +227,21 @@ BARBARIAN = {
                 "name": "Primal Knowledge",
                 "summary": "Gain 1 Barbarian skill; can use Strength for select ability checks while raging.",
                 "description": "You gain proficiency in another skill from the Barbarian skill list. Additionally, while your Rage is active, you can use Strength instead of another ability for checks in certain skills, such as Acrobatics, Intimidation, Perception, Stealth, or Survival.",
+                "automation": {
+                    "effects": [
+                        {
+                            "type": "skill_proficiency",
+                            "valueFrom": "feature_choice"
+                        }
+                    ]
+                },
                 "details": {
                     "Action": "Passive",
+                    "choice": {
+                        "type": "skill_proficiency",
+                        "optionsSource": "class_skills",
+                        "choose": 1
+                    },
                     "skills_affected": ["Acrobatics", "Intimidation", "Perception", "Stealth", "Survival"]
                 }
             }
@@ -239,6 +263,14 @@ BARBARIAN = {
                 "name": "Extra Attack",
                 "summary": "Attack twice when taking the Attack action.",
                 "description": "You can attack twice, instead of once, whenever you take the Attack action on your turn.",
+                "automation": {
+                    "effects": [
+                        {
+                            "type": "extra_attack",
+                            "attacks": 2
+                        }
+                    ]
+                },
                 "details": {
                     "Action": "Passive",
                 }
@@ -248,6 +280,15 @@ BARBARIAN = {
                 "name": "Fast Movement",
                 "summary": "+10 ft movement while not wearing Heavy armor.",
                 "description": "Your speed increases by 10 feet while you aren't wearing Heavy armor.",
+                "automation": {
+                    "effects": [
+                        {
+                            "type": "speed_bonus",
+                            "value": 10,
+                            "requiresNotWearingArmorType": "Heavy"
+                        }
+                    ]
+                },
                 "details": {
                     "Action": "Passive",
                 }
@@ -270,7 +311,15 @@ BARBARIAN = {
                 "id": "barbarian_feral_instinct",
                 "name": "Feral Instinct",
                 "summary": "Advantage on Initiative.",
-                "description": "Your instincts are so whetted that you have Advantage on Initiative rolls, helping you act quickly when combat begins.",
+                "description": "Your instincts are so honed that you have Advantage on Initiative rolls, helping you act quickly when combat begins.",
+                "automation": {
+                    "effects": [
+                        {
+                            "type": "advantage",
+                            "rollTypes": ["initiative"]
+                        }
+                    ]
+                },
                 "details": {
                     "Action": "Passive",
                 }
@@ -300,7 +349,24 @@ BARBARIAN = {
                 "id": "barbarian_brutal_strike",
                 "name": "Brutal Strike",
                 "summary": "Add 1d10 damage and choose an extra effect when attacking recklessly.",
-                "description": "You have learned to trade accuracy for pure, destructive power. If you use Reckless Attack, you can choose to make a particularly brutal strike. You forgo Advantage on the attack roll to deal an extra 1d10 damage of the weapon's type and apply one of the tactical effects listed below. You can apply only one such effect per turn.\n\n- *Forceful Blow*: Push the target 15 feet away.\n- *Hamstring Blow*: Reduce the target's speed by 15 feet.",
+                "description": "If you use Reckless Attack, you can forgo any Advantage on one Strength-based Attack Roll of your choice on your turn. The chosen Attack Roll mustn't have Disadvatange. If the chosen Attack Roll hits, the target takes an extra 1d10 damage of the same type dealt by the weapon or Unarmed Strike, and you can cause one Brutal Strike effect of your choice. You have the following effect options. \n *Forceful Blow.* \n The target is pushed 15ft straight away from you. You can then move up to half your Speed straight toward the target without provoking Opportunity Attacks. \n *Harmstring Blow.* \n The target's Speed is reduced by 15ft until the start of your next turn. A target can be affected by only one Harmstring Blow at a time, the most recent one.",
+                "automation": {
+                    "effects": [
+                        {
+                            "type": "damage_bonus",
+                            "activeOnly": True,
+                            "dice": "1d10",
+                            "diceUpgrade": {
+                                "featureId": "barbarian_brutal_strike_upgrade",
+                                "detail": "damage"
+                            },
+                            "label": "Brutal Strike",
+                            "condition": {
+                                "attackType": ["weapon", "unarmed"]
+                            }
+                        }
+                    ]
+                },
                 "details": {
                     "Action": "Passive",
                     "damage": "1d10",
@@ -383,7 +449,7 @@ BARBARIAN = {
                 "id": "barbarian_persistent_rage",
                 "name": "Persistent Rage",
                 "summary": "Rage lasts 10 minutes without needing extensions; regains all Rage uses on Initiative (once per Long Rest).",
-                "description": "Your rage is so fierce that it now lasts for the full 10 minutes regardless of whether you attack or take damage. Additionally, once per Long Rest, if you roll Initiative and have no Rage uses left, you regain all your Rage uses immediately.",
+                "description": "When you roll Initiative, you can regain all expended uses of Rage. After you regain uses of Rage in this way, you can't do so again until you finish a Long Rest. In addition, your Rage is so fierce that it now lasts for 10 minutes without you needing to do anything to extend it from Round to Round. Your Rage ends early if you have the Unconscious condition (not just the Incapacitated condition) or don Heavy Armor.",
                 "details": {
                     "Action": "Passive",
                     "uses": 1,
@@ -426,6 +492,16 @@ BARBARIAN = {
                 "description": "Your physical strength is so great that you can't be easily overpowered. If your total for a Strength check or Strength saving throw is less than your Strength score, you can use your score in place of the total.",
                 "details": {
                     "Action": "Passive",
+                },
+                "automation": {
+                    "effects": [
+                        {
+                            "type": "ability_score_tag",
+                            "abilities": ["strength"],
+                            "label": "IM",
+                            "tooltip": "Indomitable Might: If you roll a STR Skill Check or Saving Throw and the result is less than {abilityScore}, you can replace the result with {abilityScore}."
+                        }
+                    ]
                 }
             }
         ],
@@ -448,6 +524,16 @@ BARBARIAN = {
                 "description": "You embody the raw power of the wild. Your Strength and Constitution scores increase by 4, and your maximum for those scores is now 25.",
                 "details": {
                     "Action": "Passive",
+                },
+                "automation": {
+                    "effects": [
+                        {
+                            "type": "ability_score_bonus",
+                            "abilities": ["strength", "constitution"],
+                            "value": 4,
+                            "maximum": 25
+                        }
+                    ]
                 }
             }
         ]
@@ -1570,6 +1656,14 @@ FIGHTER = {
                 "name": "Extra Attack",
                 "summary": "Attack twice when taking the Attack action.",
                 "description": "You can attack twice, instead of once, whenever you take the Attack action on your turn. The number of attacks increases to three when you reach 11th level and to four when you reach 20th level in this class.",
+                "automation": {
+                    "effects": [
+                        {
+                            "type": "extra_attack",
+                            "attacks": 2
+                        }
+                    ]
+                },
                 "details": {
                     "Action": "Passive",
                 }
@@ -1666,6 +1760,14 @@ FIGHTER = {
                 "name": "Two Extra Attacks",
                 "summary": "Attack three times when taking the Attack action.",
                 "description": "Your martial skill increases, allowing you to strike even faster. You can attack three times whenever you take the Attack action.",
+                "automation": {
+                    "effects": [
+                        {
+                            "type": "extra_attack",
+                            "attacks": 3
+                        }
+                    ]
+                },
                 "details": {
                     "Action": "Passive",
                 }
@@ -1753,6 +1855,14 @@ FIGHTER = {
                 "name": "Three Extra Attacks",
                 "summary": "Attack four times when taking the Attack action.",
                 "description": "You reach the pinnacle of combat mastery. You can attack four times whenever you take the Attack action.",
+                "automation": {
+                    "effects": [
+                        {
+                            "type": "extra_attack",
+                            "attacks": 4
+                        }
+                    ]
+                },
                 "details": {
                     "Action": "Passive",
                 }
@@ -1967,6 +2077,14 @@ MONK = {
                 "name": "Extra Attack",
                 "summary": "Attack twice when taking the Attack action.",
                 "description": "You can attack twice, instead of once, whenever you take the Attack action on your turn.",
+                "automation": {
+                    "effects": [
+                        {
+                            "type": "extra_attack",
+                            "attacks": 2
+                        }
+                    ]
+                },
                 "details": {
                     "Action": "Passive",
                 }
@@ -2365,6 +2483,14 @@ PALADIN = {
                 "name": "Extra Attack",
                 "summary": "Attack twice when taking the Attack action.",
                 "description": "You can attack twice, instead of once, whenever you take the Attack action on your turn.",
+                "automation": {
+                    "effects": [
+                        {
+                            "type": "extra_attack",
+                            "attacks": 2
+                        }
+                    ]
+                },
                 "details": {
                     "Action": "Passive",
                 }
@@ -2693,6 +2819,14 @@ RANGER = {
                 "name": "Extra Attack",
                 "summary": "Attack twice when taking the Attack action.",
                 "description": "You can attack twice, instead of once, whenever you take the Attack action on your turn.",
+                "automation": {
+                    "effects": [
+                        {
+                            "type": "extra_attack",
+                            "attacks": 2
+                        }
+                    ]
+                },
                 "details": {
                     "Action": "Passive"
                 }

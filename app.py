@@ -2491,6 +2491,7 @@ def api_character_long_rest(char_id):
     # 1. Full HP restoration (Reset current HP to max base + modifier)
     max_hp = data.get("hp_max_base", 0) + data.get("hp_modifier", 0)
     data["hp_current"] = max_hp
+    data["temp_hp"] = 0
     
     # 2. Full Hit Dice replenishment
     hp_rolls = data.get("hp_rolls", {})
@@ -2520,6 +2521,14 @@ def api_character_long_rest(char_id):
         data["spell_slots_current"] = data.get("spell_slots_max", data["spell_slots_current"])
 
     req_data = request.json or {}
+    active_features = req_data.get("activeFeatures")
+    if isinstance(active_features, list):
+        data["activeFeatures"] = [
+            feature_id
+            for feature_id in active_features
+            if isinstance(feature_id, str)
+        ]
+
     recharged_features = req_data.get("recharged_features", req_data.get("rechargedFeatures", []))
     if recharged_features:
         feature_uses = data.get("featureUses", {})

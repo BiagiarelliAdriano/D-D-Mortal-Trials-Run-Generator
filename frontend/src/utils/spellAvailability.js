@@ -38,6 +38,30 @@ export const buildSpellAvailabilityQuery = (classEntry, classRules, characterDat
             wizardSpellbook.forEach(name => selectedSpellNames.add(name));
         }
     }
+    const subclassFeatures = classRules?.subclasses?.[subclassId]?.features || {};
+    Object.entries(subclassFeatures).forEach(([level, features]) => {
+        if (Number(level) > Number(classEntry?.level || 0)) return;
+        features.forEach(feature => {
+            const spellGrants = (feature.automation?.effects || [])
+                .filter(effect => effect.type === 'spell_grant')
+                .map(effect => effect.spells);
+            if (
+                spellGrants.length === 0 &&
+                Array.isArray(feature.details?.spells) &&
+                feature.details?.ability
+            ) {
+                spellGrants.push(feature.details.spells);
+            }
+            spellGrants.forEach(grantedSpells => {
+                    const spells = Array.isArray(grantedSpells)
+                        ? grantedSpells
+                        : typeof grantedSpells === 'string'
+                            ? grantedSpells.split(',').map(spell => spell.trim()).filter(Boolean)
+                            : [];
+                    spells.forEach(name => selectedSpellNames.add(name));
+                });
+        });
+    });
     selectedSpellNames.forEach(name => params.append('selected', name));
 
     const spellSources = getCharacterSpellSources(characterData);

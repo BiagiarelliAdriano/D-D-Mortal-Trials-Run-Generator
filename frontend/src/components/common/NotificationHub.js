@@ -25,17 +25,47 @@ const NotificationHub = ({ notifications, removeAlert, confirmData, onConfirmRes
             <div className="toast-container">
                 {notifications.map(n => (
                     <div key={n.id} className={`toast-item ${n.type}`} onClick={() => removeAlert(n.id)}>
-                        <div className="toast-content">
-                            <span className="toast-icon">
-                                {n.type === 'success' && '✓'}
-                                {n.type === 'error' && '✕'}
-                                {n.type === 'warning' && '⚠'}
-                                {n.type === 'info' && 'ℹ'}
-                                {n.type === 'loading' && <i className="fa-solid fa-spinner fa-spin"></i>}
-                            </span>
-                            <span className="toast-message">{n.message}</span>
+                        <div className="toast-main">
+                            <div className="toast-content">
+                                <span className="toast-icon">
+                                    {n.type === 'success' && '✓'}
+                                    {n.type === 'error' && '✕'}
+                                    {n.type === 'warning' && '⚠'}
+                                    {n.type === 'info' && 'ℹ'}
+                                    {n.type === 'loading' && <i className="fa-solid fa-spinner fa-spin"></i>}
+                                </span>
+                                <span className="toast-message">{n.message}</span>
+                            </div>
+                            <button
+                                type="button"
+                                className="toast-close"
+                                aria-label="Close notification"
+                                onClick={event => {
+                                    event.stopPropagation();
+                                    removeAlert(n.id);
+                                }}
+                            >
+                                &times;
+                            </button>
                         </div>
-                        <button className="toast-close">&times;</button>
+                        {n.actions?.length > 0 && (
+                            <div className="toast-actions">
+                                {n.actions.map((action, index) => (
+                                    <button
+                                        key={`${n.id}-action-${index}`}
+                                        type="button"
+                                        className="toast-action-button"
+                                        onClick={event => {
+                                            event.stopPropagation();
+                                            action.onClick();
+                                            removeAlert(n.id);
+                                        }}
+                                    >
+                                        {action.label}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
                     </div>
                 ))}
             </div>
