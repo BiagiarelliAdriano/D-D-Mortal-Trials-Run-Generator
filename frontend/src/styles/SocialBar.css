@@ -26,6 +26,21 @@
     box-shadow: 0 4px 15px rgba(0, 0, 0, 0.3);
 }
 
+.social-icon.has-label {
+    width: auto;
+    min-width: 45px;
+    padding: 0 14px;
+    border-radius: 22px;
+    justify-content: flex-start;
+}
+
+.social-label {
+    margin-left: 8px;
+    font-size: 0.85rem;
+    white-space: nowrap;
+    font-weight: 600;
+}
+
 .social-icon:hover {
     transform: translateY(-5px) scale(1.1);
     box-shadow: 0 8px 25px rgba(0, 0, 0, 0.5);

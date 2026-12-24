@@ -827,7 +827,7 @@ const RunGenerator = () => {
                                         {groupCycleMonsters(cycle.monsters).map(({ encounterNumber, monsters }) => (
                                             <section key={`${cycle.cycle}-${encounterNumber}`} className="cycle-encounter-group">
                                                 <div className="cycle-encounter-heading">
-                                                    <h4>Encounter {encounterNumber}</h4>
+                                                    <h4>Encounter {encounterNumber}{[11, 22, 33, 39].includes(encounterNumber) ? ' (BOSS)' : ''}</h4>
                                                     {monsters[0]?.encounter_note && (
                                                         <span>{monsters[0].encounter_note}</span>
                                                     )}
@@ -887,7 +887,7 @@ const RunGenerator = () => {
                                 >
                                     <div className="encounter-header">
                                         <div className="encounter-num">{num}</div>
-                                        <h3>{encounter.type || `Encounter ${num}`}</h3>
+                                        <h3>{encounter.type || `Encounter ${num}`}{[11, 22, 33, 39].includes(num) ? ' (BOSS)' : ''}</h3>
                                         <div className="expand-icon">
                                             <i className={`fa-solid fa-chevron-${expandedEncounters[num] ? 'up' : 'down'}`}></i>
                                         </div>

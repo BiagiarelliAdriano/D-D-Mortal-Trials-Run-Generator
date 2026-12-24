@@ -1365,7 +1365,7 @@ DRUID = {
                 "id": "druid_elemental_fury",
                 "name": "Elemental Fury",
                 "summary": "Choose Potent Spellcasting (+WIS to cantrip damage) or Primal Strike (+1d8 elemental damage on hits).",
-                "description": "You can channel the raw fury of the elements through your magic or your physical attacks. You choose whether to bolster the power of your cantrips with your Wisdom or imbue your strikes with elemental energy.",
+                "description": "The might of the elements flows through you. You gain one of the following options of your choice. \n *Potent Spellcasting*. Add your Wisdom modifier to the damage you deal with any Druid cantrip. \n *Primal Strike*. Once each of your turns when you hit a creature with an Attack Roll using a Weapon or a Beast form's attack in Wild Shape, you can cause the target to take an extra 1d8 Cold, Fire, Lightning, or Thunder damage (choose when you hit).",
                 "details": {
                     "Action": "Passive",
                     "choice": {
@@ -3162,7 +3162,7 @@ ROGUE = {
                 "id": "rogue_cunning_strike",
                 "name": "Cunning Strike",
                 "summary": "Forgo Sneak Attack damage dice to apply tactical effects.",
-                "description": "You have learned to sacrifice raw damage for tactical advantage. When you deal Sneak Attack damage, you can add one of the following Cunning Strike effects by forgoing 1d6 of your Sneak Attack damage:\n- *Poison*: The target must succeed on a Constitution saving throw or be Poisoned for 1 minute.\n- *Trip*: The target must succeed on a Dexterity saving throw or be knocked Prone (Large or smaller targets only).\n- *Withdraw*: You immediately move up to half your Speed without provoking Opportunity Attacks.",
+                "description": "You've developed cunning ways to use your Sneak Attack. When you deal Sneak Attack damage, you can add one of the following Cunning Strike effects. Each effect has a die cost, which is the number of Sneak Attack damage dice you must forgo to add the effect. You remove the die before rolling, and the effect occurs immediately after the attack's damage is dealt. If a Cunning Strike effect requires a Saving Throw, the DC equals 8 plus your Dexterity modifier and Proficiency Bonus. \n- *Poison*: The target must succeed on a Constitution saving throw or be Poisoned for 1 minute.\n- *Trip*: The target must succeed on a Dexterity saving throw or be knocked Prone (Large or smaller targets only).\n- *Withdraw*: You immediately move up to half your Speed without provoking Opportunity Attacks.",
                 "details": {
                     "Action": "Passive",
                     "effects": [

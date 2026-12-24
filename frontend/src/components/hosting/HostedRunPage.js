@@ -1363,7 +1363,7 @@ const HostedRunPage = () => {
                                                     {filteredGroups.map(({ encounterNumber, monsters }) => (
                                                         <section key={`${cycle.cycle}-${encounterNumber}`} className="cycle-encounter-group">
                                                             <div className="cycle-encounter-heading">
-                                                                <h4>Encounter {encounterNumber}</h4>
+                                                                <h4>Encounter {encounterNumber}{[11, 22, 33, 39].includes(encounterNumber) ? ' (BOSS)' : ''}</h4>
                                                                 {monsters[0]?.encounter_note && (
                                                                     <span>{monsters[0].encounter_note}</span>
                                                                 )}
@@ -1486,7 +1486,7 @@ const HostedRunPage = () => {
                                             <div className="node-header" onClick={() => toggleEncounter(num)}>
                                                 <div className="node-marker">{num}</div>
                                                 <div className="node-content">
-                                                    <h4>{enc.type}</h4>
+                                                    <h4>{enc.type}{[11, 22, 33, 39].includes(num) ? ' (BOSS)' : ''}</h4>
                                                     {!expandedEncounters[num] && (
                                                         <p>{enc.monsters?.join(', ') || enc.note || 'Exploration Encounter'}</p>
                                                     )}

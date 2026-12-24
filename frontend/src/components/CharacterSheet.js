@@ -314,6 +314,16 @@ const processRichText = (text) => {
     });
 };
 
+const renderSpellValue = (value) => {
+    if (Array.isArray(value)) return value.join(", ");
+    if (typeof value === "object" && value !== null) {
+        return Object.entries(value)
+            .map(([key, nestedValue]) => `${key}: ${renderSpellValue(nestedValue)}`)
+            .join(", ");
+    }
+    return String(value);
+};
+
 /**
  * Calculates attack statistics for a weapon or unarmed strike.
  */
@@ -3351,6 +3361,7 @@ const SpellOverlay = ({
     const [spellSearchTerm, setSpellSearchTerm] = useState("");
     const [activeSpellClass, setActiveSpellClass] = useState(null);
     const [wizardSubTab, setWizardSubTab] = useState("spellbook");
+    const [detailSpell, setDetailSpell] = useState(null);
 
     const scClasses = useMemo(() => {
         return getSpellcastingClasses(character, allClassRules);
@@ -3361,6 +3372,10 @@ const SpellOverlay = ({
             setActiveSpellClass(scClasses[0].className);
         }
     }, [scClasses, activeSpellClass]);
+
+    useEffect(() => {
+        if (!show) setDetailSpell(null);
+    }, [show]);
 
     if (!show || !availableSpellsByClass) return null;
 
@@ -3622,6 +3637,18 @@ const SpellOverlay = ({
                                                 onClick={() => canSelect && onToggleSpell(spell.name, activeSpellClass, activeSpellClass === "wizard" ? wizardSubTab : "prepared")}
                                                 style={{ position: 'relative' }}
                                             >
+                                                <button
+                                                    type="button"
+                                                    className="spell-detail-eyeglass"
+                                                    title={`View details for ${spell.name}`}
+                                                    aria-label={`View details for ${spell.name}`}
+                                                    onClick={(event) => {
+                                                        event.stopPropagation();
+                                                        setDetailSpell(spell);
+                                                    }}
+                                                >
+                                                    <i className="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                                                </button>
                                                 <div className="spell-name">{spell.name}</div>
                                                 <div className="spell-school">{spell.school}</div>
 
@@ -3659,6 +3686,68 @@ const SpellOverlay = ({
                     })}
                 </div>
             </div>
+            {detailSpell && (
+                <div
+                    className="spell-detail-overlay"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="spell-detail-title"
+                    onClick={() => setDetailSpell(null)}
+                >
+                    <div
+                        className="spell-detail-dialog"
+                        onClick={(event) => event.stopPropagation()}
+                    >
+                        <div className="spell-detail-header">
+                            <div>
+                                <span className="spell-detail-kicker">Spell Details</span>
+                                <h2 id="spell-detail-title">{detailSpell.name}</h2>
+                            </div>
+                            <button
+                                type="button"
+                                className="close-btn"
+                                aria-label="Close spell details"
+                                onClick={() => setDetailSpell(null)}
+                            >
+                                ✕
+                            </button>
+                        </div>
+                        <div className="spell-detail-body">
+                            {Object.entries(detailSpell)
+                                .filter(([key]) => key !== "name")
+                                .filter(([, value]) =>
+                                    value !== null &&
+                                    value !== undefined &&
+                                    value !== "" &&
+                                    (!Array.isArray(value) || value.length > 0) &&
+                                    (typeof value !== "object" || Object.keys(value).length > 0)
+                                )
+                                .sort(([a], [b]) => {
+                                    const preferredOrder = [
+                                        "level", "school", "action", "range", "components",
+                                        "duration", "concentration", "ritual", "spell_type",
+                                        "description", "damage", "damage_type", "scaling",
+                                        "level_upgrade"
+                                    ];
+                                    const aIndex = preferredOrder.indexOf(a);
+                                    const bIndex = preferredOrder.indexOf(b);
+                                    if (aIndex === -1 && bIndex === -1) return a.localeCompare(b);
+                                    if (aIndex === -1) return 1;
+                                    if (bIndex === -1) return -1;
+                                    return aIndex - bIndex;
+                                })
+                                .map(([key, value]) => (
+                                    <div className="spell-detail-field" key={key}>
+                                        <strong>
+                                            {key.replaceAll("_", " ").replace(/\b\w/g, letter => letter.toUpperCase())}
+                                        </strong>
+                                        <div>{processRichText(renderSpellValue(value))}</div>
+                                    </div>
+                                ))}
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     );
 };
